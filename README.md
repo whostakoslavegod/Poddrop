@@ -1,14 +1,35 @@
 # Poddrop
 
-[Website and installation guide](https://whostakoslavegod.github.io/Poddrop/)
-
 Move music from Finder to an iPod Classic, browse your library and repair Cover Flow artwork on macOS. Poddrop can also browse an iPod touch connected over USB.
 
-**[Download for Apple silicon](docs/downloads/Poddrop-2.0-Apple-Silicon-macOS.zip?raw=1)** · **[Download for Intel Mac](docs/downloads/Poddrop-2.0-Intel-macOS.zip?raw=1)** · [SHA-256 checksums](docs/downloads/SHA256SUMS.txt)
+**[Download for Apple silicon](https://github.com/whostakoslavegod/Poddrop/raw/refs/heads/main/docs/downloads/Poddrop-2.0-Apple-Silicon-macOS.zip)** · **[Download for Intel Mac](https://github.com/whostakoslavegod/Poddrop/raw/refs/heads/main/docs/downloads/Poddrop-2.0-Intel-macOS.zip)** · [Source code (ZIP)](https://github.com/whostakoslavegod/Poddrop/raw/refs/heads/main/docs/Poddrop-2.0-Source.zip) · [SHA-256](docs/downloads/SHA256SUMS.txt)
 
 Version 2.0 supports macOS 14 Sonoma or later. The app includes English and Russian. Switch languages in **Settings** (⌘,).
 
 ![Albums on an iPod Classic in Poddrop’s demo library](docs/assets/albums.png)
+
+<details>
+<summary>More screenshots · Classic library, artwork, Cover Flow and settings</summary>
+
+### On an iPod Classic
+
+The following screenshots show the Russian interface in Dark Mode with a library of 11,131 songs. You can switch between English and Russian in Settings.
+
+| Albums | Tracks in a folder |
+| --- | --- |
+| [![Album covers, song counts and sizes](docs/assets/albums-dark.png)](docs/assets/albums-dark.png) | [![Track list with artwork, duration and size](docs/assets/tracks.png)](docs/assets/tracks.png) |
+| **Artists** | **Artwork check** |
+| [![Artists with album and song counts](docs/assets/artists.png)](docs/assets/artists.png) | [![Artwork check with no issues found](docs/assets/artwork.png)](docs/assets/artwork.png) |
+
+### Cover Flow optimization
+
+![Preview of thumbnail ordering before and after optimization](docs/assets/cover-flow.png)
+
+### Import settings
+
+<img src="docs/assets/settings.png" alt="FLAC conversion, language and backup settings" width="508">
+
+</details>
 
 ## Install on your Mac
 
@@ -44,13 +65,13 @@ For iPod touch, unlock the player, confirm trust if asked and connect one touch 
 - **Remove and undo.** Local audio backups are on by default. Press ⌘Z to undo a supported change. If you turn off audio backups, removals require confirmation and cannot be undone. Previous backups are kept.
 - **Repair artwork.** Check for missing or damaged thumbnails. Use an existing picture, supply one from your Mac or enable exact online matching. Cover Flow optimization reorders thumbnails to reduce disk seeking. Review split albums before grouping them.
 
-![FLAC conversion and backup settings](docs/assets/settings.png)
-
 ## Privacy
 
 Audio conversion runs locally. Poddrop reads thumbnails from the player. Online artwork lookup is enabled by default and can be turned off in Settings. It can send artist and album names to MusicBrainz and Deezer and fetch images from Cover Art Archive and Deezer. Track lists are compared locally. Mac-side backups and folder maps live under `~/Library/Application Support/Poddrop`.
 
 ## Build and test
+
+Download the [Poddrop 2.0 source archive](https://github.com/whostakoslavegod/Poddrop/raw/refs/heads/main/docs/Poddrop-2.0-Source.zip) and unzip it. The archive contains the Swift sources, tests, build scripts and third-party licenses.
 
 Install Apple’s Command Line Tools for Xcode with a Swift 6.1 or newer compiler. In the project directory, run the command for your target. The LAME source archive is included and verified before compilation.
 
@@ -70,10 +91,10 @@ zsh scripts/classic.sh preview
 .build/ClassicNavigationTests -appLanguage ru
 ```
 
-The tests use temporary libraries. The x86_64 integration tests were run through Rosetta on Apple silicon. The screenshots use demo data.
+The tests use temporary libraries. The x86_64 integration tests were run through Rosetta on Apple silicon.
 
 ## Credits
 
-Poddrop includes a modified [MinpodKit](Vendor/MinpodKit) by moerdowo under the [MIT license](Vendor/Minpod-LICENSE). MP3 conversion uses the [LAME project](https://lame.sourceforge.io/) as a separate executable. See the [LAME source, license and build instructions](Vendor/LAME/README.md).
+Poddrop includes a modified MinpodKit by moerdowo under the MIT license. MP3 conversion uses the [LAME project](https://lame.sourceforge.io/) as a separate executable. The source archive includes `Vendor/Minpod-LICENSE` and `Vendor/LAME/README.md` with licensing and build details.
 
 Poddrop is an independent project. Apple, iPod, Mac and macOS are trademarks of Apple Inc.
