@@ -9,7 +9,7 @@ Version 2.0 supports macOS 14 Sonoma or later. The app includes English and Russ
 ![Albums on an iPod Classic with cover art, song counts and album sizes](docs/assets/albums.png)
 
 <details>
-<summary>More screenshots · Folders, Artists, All Songs, Artwork, Cover Flow and Settings</summary>
+  <summary>More screenshots · Folders, Artists, All Songs, Artwork, Cover Flow and Settings</summary>
 
 ### Browsing an iPod Classic
 
