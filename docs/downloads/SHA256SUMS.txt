@@ -1,0 +1,2 @@
+974be095a051112cc0ec9b45c3cbf0660c912da8bcf5aa09fbcf9ca6b974471a  Poddrop-2.0-Apple-Silicon-macOS.zip
+7f9ca5e785ad9514c53cb77c661cbeaa2629de2962426b553d235cffb161d3a0  Poddrop-2.0-Intel-macOS.zip
