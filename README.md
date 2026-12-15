@@ -2,6 +2,8 @@
 
 Move music from Finder to an iPod Classic, browse your library and repair Cover Flow artwork on macOS. Poddrop can also browse an iPod touch connected over USB.
 
+Got any ideas or suggestions for poddrop? Feel free to hit me up on telegram – @whostakoslavegod
+
 **[Download for Apple silicon](https://github.com/whostakoslavegod/Poddrop/raw/refs/heads/main/docs/downloads/Poddrop-2.0-Apple-Silicon-macOS.zip)** · **[Download for Intel Mac](https://github.com/whostakoslavegod/Poddrop/raw/refs/heads/main/docs/downloads/Poddrop-2.0-Intel-macOS.zip)** · [Source code](Sources) · [Build instructions](#build-and-test) · [SHA-256](docs/downloads/SHA256SUMS.txt)
 
 Version 2.0 supports macOS 14 Sonoma or later. The app includes English and Russian. Switch languages in **Settings** (⌘,).
