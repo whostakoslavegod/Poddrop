@@ -2,7 +2,7 @@
 
 Move music from Finder to an iPod Classic, browse your library and repair Cover Flow artwork on macOS. Poddrop can also browse an iPod touch connected over USB.
 
-**[Download for Apple silicon](https://github.com/whostakoslavegod/Poddrop/raw/refs/heads/main/docs/downloads/Poddrop-2.0-Apple-Silicon-macOS.zip)** · **[Download for Intel Mac](https://github.com/whostakoslavegod/Poddrop/raw/refs/heads/main/docs/downloads/Poddrop-2.0-Intel-macOS.zip)** · [Source code (ZIP)](https://github.com/whostakoslavegod/Poddrop/raw/refs/heads/main/docs/Poddrop-2.0-Source.zip) · [SHA-256](docs/downloads/SHA256SUMS.txt)
+**[Download for Apple silicon](https://github.com/whostakoslavegod/Poddrop/raw/refs/heads/main/docs/downloads/Poddrop-2.0-Apple-Silicon-macOS.zip)** · **[Download for Intel Mac](https://github.com/whostakoslavegod/Poddrop/raw/refs/heads/main/docs/downloads/Poddrop-2.0-Intel-macOS.zip)** · [Source code](Sources) · [Build instructions](#build-and-test) · [SHA-256](docs/downloads/SHA256SUMS.txt)
 
 Version 2.0 supports macOS 14 Sonoma or later. The app includes English and Russian. Switch languages in **Settings** (⌘,).
 
@@ -71,9 +71,16 @@ Audio conversion runs locally. Poddrop reads thumbnails from the player. Online 
 
 ## Build and test
 
-Download the [Poddrop 2.0 source archive](https://github.com/whostakoslavegod/Poddrop/raw/refs/heads/main/docs/Poddrop-2.0-Source.zip) and unzip it. The archive contains the Swift sources, tests, build scripts and third-party licenses.
+Install Apple’s Command Line Tools for Xcode with Swift 6.1 or later. Clone the repository and open its directory.
 
-Install Apple’s Command Line Tools for Xcode with a Swift 6.1 or newer compiler. In the project directory, run the command for your target. The LAME source archive is included and verified before compilation.
+```sh
+git clone https://github.com/whostakoslavegod/Poddrop.git
+cd Poddrop
+```
+
+The [app sources](Sources), [tests](Tests), [build scripts](scripts), [localized resources](Resources) and [dependencies](Vendor) are included. The build verifies the bundled LAME source archive before compilation.
+
+Run the command for your target Mac.
 
 ```sh
 PODDROP_ARCH=arm64 zsh scripts/classic.sh
@@ -95,6 +102,6 @@ The tests use temporary libraries. The x86_64 integration tests were run through
 
 ## Credits
 
-Poddrop includes a modified MinpodKit by moerdowo under the MIT license. MP3 conversion uses the [LAME project](https://lame.sourceforge.io/) as a separate executable. The source archive includes `Vendor/Minpod-LICENSE` and `Vendor/LAME/README.md` with licensing and build details.
+Poddrop includes a modified MinpodKit by moerdowo under the MIT license. MP3 conversion uses the [LAME project](https://lame.sourceforge.io/) as a separate executable. See the [MinpodKit license](Vendor/Minpod-LICENSE) and [LAME licensing and build instructions](Vendor/LAME/README.md).
 
 Poddrop is an independent project. Apple, iPod, Mac and macOS are trademarks of Apple Inc.
