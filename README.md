@@ -6,24 +6,24 @@ Move music from Finder to an iPod Classic, browse your library and repair Cover 
 
 Version 2.0 supports macOS 14 Sonoma or later. The app includes English and Russian. Switch languages in **Settings** (⌘,).
 
-![Albums on an iPod Classic in Poddrop’s demo library](docs/assets/albums.png)
+![Albums on an iPod Classic with cover art, song counts and album sizes](docs/assets/albums.png)
 
 <details>
-<summary>More screenshots · Classic library, artwork, Cover Flow and settings</summary>
+<summary>More screenshots · Folders, Artists, All Songs, Artwork, Cover Flow and Settings</summary>
 
-### On an iPod Classic
+### Browsing an iPod Classic
 
-The following screenshots show the Russian interface in Dark Mode with a library of 11,131 songs. You can switch between English and Russian in Settings.
+This iPod Classic holds 11,131 songs. Browse by folder or artist, search across all songs, or check the artwork stored on the player.
 
-| Albums | Tracks in a folder |
+| Folders | Artists |
 | --- | --- |
-| [![Album covers, song counts and sizes](docs/assets/albums-dark.png)](docs/assets/albums-dark.png) | [![Track list with artwork, duration and size](docs/assets/tracks.png)](docs/assets/tracks.png) |
-| **Artists** | **Artwork check** |
-| [![Artists with album and song counts](docs/assets/artists.png)](docs/assets/artists.png) | [![Artwork check with no issues found](docs/assets/artwork.png)](docs/assets/artwork.png) |
+| [![Folders with song counts and sizes](docs/assets/folders.png)](docs/assets/folders.png) | [![Artists with album and song counts](docs/assets/artists.png)](docs/assets/artists.png) |
+| **All Songs** | **Artwork** |
+| [![All Songs with artwork, duration and file size](docs/assets/tracks.png)](docs/assets/tracks.png) | [![Artwork check with no issues found](docs/assets/artwork.png)](docs/assets/artwork.png) |
 
 ### Cover Flow optimization
 
-![Preview of thumbnail ordering before and after optimization](docs/assets/cover-flow.png)
+![Cover Flow reports 999 consecutive thumbnail pairs out of 1,022 and recommends no changes](docs/assets/cover-flow.png)
 
 ### Import settings
 
