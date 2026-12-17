@@ -10,6 +10,7 @@ final class LastFM: ObservableObject {
     private var session: String?
     private let journal: ScrobbleJournal
     private let credentials: any LastFMCredentialStore
+    let relay: LastFMRelay?
     private var remember = true
     private let clock: @Sendable () -> Int
     private var snapshot: ListeningSnapshot?
@@ -47,9 +48,11 @@ final class LastFM: ObservableObject {
 
     init(directory: URL = PodStore.appHome.appendingPathComponent("Listening"),
          credentials: any LastFMCredentialStore = LastFMKeychain(),
+         relay: LastFMRelay? = .configured(),
          clock: @escaping @Sendable () -> Int = { Int(Date().timeIntervalSince1970) }) {
         journal = ScrobbleJournal(directory: directory)
         self.credentials = credentials
+        self.relay = relay
         self.clock = clock
     }
 
@@ -81,8 +84,7 @@ final class LastFM: ObservableObject {
         do {
             storageIssue = nil
             guard let stored = try await Task.detached(operation: { try store.load() }).value else { return }
-            let api = LastFMAPI(key: stored.appKeys.key, secret: stored.appKeys.secret)
-            guard api.isValidSessionKey(stored.session) else {
+            guard let api = stored.restoredAPI(relay: relay) else {
                 await eraseCredentials()
                 problem = LastFMError.invalidSession.localizedDescription
                 return
@@ -96,7 +98,7 @@ final class LastFM: ObservableObject {
 
     private func persistConnection() async {
         guard let client, let session else { return }
-        let value = LastFMCredentials(appKeys: client.appKeys, session: session)
+        let value = LastFMCredentials(api: client, session: session)
         let store = credentials
         do {
             try await Task.detached { try store.save(value) }.value
@@ -153,15 +155,15 @@ final class LastFM: ObservableObject {
         working = true
         defer { working = false }
         do {
-            let code = try await api.token()
+            let authorization = try await api.authorization()
             guard !Task.isCancelled else { return }
-            guard open(try api.authorizationURL(token: code)) else {
+            guard open(authorization.url) else {
                 problem = tr("Не удалось открыть Last.fm в браузере.", "Couldn’t open Last.fm in your browser.")
                 return
             }
             self.remember = remember
             client = api
-            token = code
+            token = authorization.token
             authorizing = true
         } catch { problem = Self.describe(error) }
     }

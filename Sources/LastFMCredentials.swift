@@ -2,8 +2,31 @@ import Foundation
 import Security
 
 struct LastFMCredentials: Codable, Equatable, Sendable {
-    let appKeys: LastFMAppKeys
+    // Older direct sessions have appKeys and no endpoint. A relay session
+    // carries just the session and its exact endpoint, never any app keys.
+    let appKeys: LastFMAppKeys?
+    let endpoint: String?
     let session: String
+
+    init(api: LastFMAPI, session: String) {
+        appKeys = api.appKeys
+        endpoint = api.relay?.url.absoluteString
+        self.session = session
+    }
+
+    func restoredAPI(relay: LastFMRelay?) -> LastFMAPI? {
+        let api: LastFMAPI
+        switch (appKeys, endpoint) {
+        case (let keys?, nil):
+            api = LastFMAPI(key: keys.key, secret: keys.secret)
+        case (nil, let address?):
+            guard let relay, relay.url.absoluteString == address else { return nil }
+            api = LastFMAPI(relay: relay)
+        default:
+            return nil
+        }
+        return api.isValidSessionKey(session) ? api : nil
+    }
 }
 
 protocol LastFMCredentialStore: Sendable {

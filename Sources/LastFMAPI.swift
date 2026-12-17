@@ -72,26 +72,71 @@ struct LastFMAppKeys: Codable, Equatable, Sendable {
     }
 }
 
+/// This endpoint comes only from the installed bundle. Stored sessions may
+/// match it, but never provide a URL that the client will contact.
+struct LastFMRelay: Equatable, Sendable {
+    let url: URL
+
+    init?(endpoint: String) {
+        guard let parts = URLComponents(string: endpoint),
+              parts.scheme == "https", let host = parts.host, !host.isEmpty,
+              parts.port == nil, parts.user == nil, parts.password == nil,
+              parts.query == nil, parts.fragment == nil,
+              endpoint == "https://\(host)/v1/lastfm",
+              host.utf8.count <= 253, host.contains("."),
+              host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({ label in
+                  (1...63).contains(label.utf8.count) && label.first != "-" && label.last != "-"
+                      && label.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0)
+                          || (97...122).contains($0) || $0 == 45 }
+              }), let url = parts.url else { return nil }
+        self.url = url
+    }
+
+    static func configured(in bundle: Bundle = .main) -> Self? {
+        guard let url = bundle.url(forResource: "PoddropScrobbling", withExtension: "plist"),
+              let data = try? Data(contentsOf: url),
+              let config = try? PropertyListDecoder().decode([String: String].self, from: data),
+              config.count == 1, let endpoint = config["endpoint"] else { return nil }
+        return Self(endpoint: endpoint)
+    }
+
+    var notice: String {
+        let host = url.host ?? url.absoluteString
+        return tr("Сервис Poddrop (\(host)) получит токен доступа и ключ сеанса Last.fm. При отправке он передаст в Last.fm данные выбранных треков и время прослушивания. Логин и пароль вы вводите только на сайте Last.fm.",
+                  "Poddrop’s service (\(host)) will receive your Last.fm authorization token and session key. When you scrobble, it will forward the selected track details and play times to Last.fm. You sign in only on the Last.fm website.")
+    }
+}
+
 struct LastFMAPI: Sendable {
     typealias Transport = @Sendable (URLRequest) async throws -> (Int, Data)
-    private let key: String
-    private let secret: String
+    let appKeys: LastFMAppKeys?
+    let relay: LastFMRelay?
     private let transport: Transport
-
-    var appKeys: LastFMAppKeys { LastFMAppKeys(key: key, secret: secret) }
 
     init(key: String, secret: String) {
         self.init(key: key, secret: secret) { try await Self.send($0) }
     }
 
     init(key: String, secret: String, transport: @escaping Transport) {
-        self.key = key
-        self.secret = secret
+        self.appKeys = LastFMAppKeys(key: key, secret: secret)
+        self.relay = nil
+        self.transport = transport
+    }
+
+    init(relay: LastFMRelay) {
+        self.init(relay: relay) { try await Self.send($0) }
+    }
+
+    init(relay: LastFMRelay, transport: @escaping Transport) {
+        self.appKeys = nil
+        self.relay = relay
         self.transport = transport
     }
 
     func isValidSessionKey(_ value: String) -> Bool {
-        valid(key) && valid(secret) && valid(value)
+        guard valid(value) else { return false }
+        if let appKeys { return valid(appKeys.key) && valid(appKeys.secret) }
+        return relay != nil
     }
 
     private func valid(_ value: String) -> Bool {
@@ -100,23 +145,27 @@ struct LastFMAPI: Sendable {
         }
     }
 
-    func token() async throws -> String {
-        struct Reply: Decodable { let token: String }
-        let reply: Reply = try await call("auth.getToken", [:])
+    func authorization() async throws -> (token: String, url: URL) {
+        struct Reply: Decodable { let token: String; let api_key: String? }
+        let reply: Reply = try await call(.token, [:])
         guard valid(reply.token) else { throw LastFMError.invalidResponse }
-        return reply.token
-    }
-
-    func authorizationURL(token: String) throws -> URL {
-        guard valid(key), valid(secret) else { throw LastFMError.invalidCredentials }
-        guard valid(token) else { throw LastFMError.invalidToken }
+        let key: String
+        if let appKeys {
+            key = appKeys.key
+        } else {
+            guard let identifier = reply.api_key, identifier.utf8.count == 32,
+                  identifier.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { throw LastFMError.invalidResponse }
+            key = identifier
+        }
+        // Never follow a URL from a response. These are the only two values
+        // allowed to travel to the browser.
         var page = URLComponents()
         page.scheme = "https"
         page.host = "www.last.fm"
         page.path = "/api/auth/"
-        page.queryItems = [URLQueryItem(name: "api_key", value: key), URLQueryItem(name: "token", value: token)]
+        page.queryItems = [URLQueryItem(name: "api_key", value: key), URLQueryItem(name: "token", value: reply.token)]
         guard let url = page.url else { throw LastFMError.invalidToken }
-        return url
+        return (reply.token, url)
     }
 
     func session(token: String) async throws -> String {
@@ -125,7 +174,7 @@ struct LastFMAPI: Sendable {
             let session: Session
         }
         guard valid(token) else { throw LastFMError.invalidToken }
-        let reply: Reply = try await call("auth.getSession", ["token": token])
+        let reply: Reply = try await call(.session, ["token": token])
         guard valid(reply.session.key) else { throw LastFMError.invalidResponse }
         return reply.session.key
     }
@@ -146,7 +195,7 @@ struct LastFMAPI: Sendable {
             if !track.album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { fields["album[\(i)]"] = track.album }
             if track.duration > 0 { fields["duration[\(i)]"] = String(track.duration) }
         }
-        let reply: ScrobbleReply = try await call("track.scrobble", fields)
+        let reply: ScrobbleReply = try await call(.scrobble, fields)
         let result = reply.scrobbles
         guard result.rows.count == tracks.count else { throw LastFMError.invalidResponse }
         var codes = [Int](repeating: 0, count: tracks.count)
@@ -161,14 +210,23 @@ struct LastFMAPI: Sendable {
         return codes
     }
 
-    private func call<Reply: Decodable>(_ method: String, _ parameters: [String: String]) async throws -> Reply {
-        guard valid(key), valid(secret) else { throw LastFMError.invalidCredentials }
+    private enum Method: String, Encodable {
+        case token = "auth.getToken", session = "auth.getSession", scrobble = "track.scrobble"
+    }
+
+    private struct RelayRequest: Encodable {
+        let method: Method
+        let params: [String: String]
+    }
+
+    private func signedForm(_ method: Method, _ parameters: [String: String]) throws -> Data {
+        guard let appKeys, valid(appKeys.key), valid(appKeys.secret) else { throw LastFMError.invalidCredentials }
         var fields = parameters
-        fields["api_key"] = key
-        fields["method"] = method
+        fields["api_key"] = appKeys.key
+        fields["method"] = method.rawValue
         // Last.fm signs raw UTF-8 before form encoding. Sort ASCII field names lexically
         // (artist[10] before artist[1]) and omit format and api_sig from the signed bytes.
-        let raw = fields.keys.sorted().map { $0 + fields[$0]! }.joined() + secret
+        let raw = fields.keys.sorted().map { $0 + fields[$0]! }.joined() + appKeys.secret
         #if PODDROP_LEGACY
         let bytes = Data(raw.utf8)
         guard let size = CC_LONG(exactly: bytes.count) else { throw LastFMError.invalidBatch }
@@ -185,14 +243,26 @@ struct LastFMAPI: Sendable {
                   let value = fields[name]?.addingPercentEncoding(withAllowedCharacters: allowed) else { throw LastFMError.invalidBatch }
             return field + "=" + value
         }.joined(separator: "&")
-        var request = URLRequest(url: URL(string: "https://ws.audioscrobbler.com/2.0/")!, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
+        return Data(form.utf8)
+    }
+
+    private func call<Reply: Decodable>(_ method: Method, _ parameters: [String: String]) async throws -> Reply {
+        let destination = relay?.url ?? URL(string: "https://ws.audioscrobbler.com/2.0/")!
+        var request = URLRequest(url: destination, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
         request.httpMethod = "POST"
         request.httpShouldHandleCookies = false
-        request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         request.setValue("Poddrop", forHTTPHeaderField: "User-Agent")
-        request.httpBody = Data(form.utf8)
+        if relay != nil {
+            let payload = RelayRequest(method: method, params: parameters)
+            guard let data = try? JSONEncoder().encode(payload), data.count <= 192 * 1024 else { throw LastFMError.invalidBatch }
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = data
+        } else {
+            request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try signedForm(method, parameters)
+        }
 
         do {
             try Task.checkCancellation()
@@ -215,7 +285,7 @@ struct LastFMAPI: Sendable {
                 case 9: throw LastFMError.invalidSession
                 case 10, 13, 26: throw LastFMError.invalidCredentials
                 case 14: throw LastFMError.authorizationPending
-                case 4 where method == "auth.getSession", 15: throw LastFMError.invalidToken
+                case 4 where method == .session, 15: throw LastFMError.invalidToken
                 case 11, 16: throw LastFMError.tryLater
                 case 8: throw LastFMError.unavailable
                 case 29: throw LastFMError.rateLimited

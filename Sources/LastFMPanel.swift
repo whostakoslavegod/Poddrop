@@ -30,7 +30,9 @@ struct LastFMPanel: View {
     }
 
     private func connect() {
-        if let appKeys {
+        if let relay = fm.relay {
+            Task { await fm.begin(LastFMAPI(relay: relay), remember: remember) }
+        } else if let appKeys {
             Task { await fm.begin(LastFMAPI(key: appKeys.key, secret: appKeys.secret), remember: remember) }
         } else {
             keys = true
@@ -123,7 +125,7 @@ struct LastFMPanel: View {
                         .toggleStyle(.checkbox)
                         .help(tr("Сохранить сеанс в Связке ключей без логина и пароля", "Save the session in Keychain without your username or password"))
                     Button(tr("Подключить", "Connect")) { connect() }.buttonStyle(PodPrimary())
-                    if appKeys != nil {
+                    if fm.relay != nil || appKeys != nil {
                         IconAction(symbol: "key", label: tr("Свой ключ Last.fm", "Use My Last.fm API Key")) {
                             keys = true
                         }
@@ -134,6 +136,10 @@ struct LastFMPanel: View {
     }
 
     @ViewBuilder private var feedback: some View {
+        if let relay = fm.relay, !fm.connected, !fm.authorizing, fm.storageIssue == nil {
+            Text(relay.notice).font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true).padding(.bottom, 12)
+        }
         if let issue = fm.storageIssue {
             HStack {
                 Text(issue.description).fixedSize(horizontal: false, vertical: true)
@@ -305,6 +311,9 @@ private struct LastFMKeys: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             Text(tr("Ключи приложения Last.fm", "Last.fm app keys")).font(.title2.bold())
+            Text(tr("С вашими ключами Poddrop отправляет прослушивания напрямую в Last.fm.",
+                    "With your own keys, Poddrop sends plays directly to Last.fm."))
+                .fixedSize(horizontal: false, vertical: true)
             SecureField("API key", text: $key)
             SecureField("Shared secret", text: $secret)
             HStack {
