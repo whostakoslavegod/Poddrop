@@ -58,9 +58,8 @@ enum LastFMAPITests {
             precondition(fields.count == 4 && fields["method"] == "auth.getToken")
             precondition(fields["api_sig"] == "516d3f44dbfc22e69ab4d473a32e56ea")
         }
-        let token = try await client.token()
+        let (token, page) = try await client.authorization()
         precondition(token == ticket)
-        let page = try client.authorizationURL(token: token)
         precondition(page.absoluteString == "https://www.last.fm/api/auth/?api_key=\(key)&token=\(ticket)")
         let exchange = mock(#"{"session":{"name":{"ignored":true},"key":"\#(sessionKey)"}}"#) { fields in
             precondition(fields.count == 5 && fields["method"] == "auth.getSession" && fields["token"] == ticket)
@@ -68,9 +67,9 @@ enum LastFMAPITests {
         }
         let session = try await exchange.session(token: token)
         precondition(session == sessionKey)
-        await expect(.invalidToken) { try client.authorizationURL(token: "a&sk=other") }
+        await expect(.invalidResponse) { try await mock(#"{"token":"a&sk=other"}"#).authorization() }
         await expect(.invalidToken) { try await client.session(token: " ") }
-        await expect(.invalidResponse) { try await mock(#"{"token":""}"#).token() }
+        await expect(.invalidResponse) { try await mock(#"{"token":""}"#).authorization() }
         await expect(.invalidResponse) { try await mock(#"{"session":{"key":false}}"#).session(token: token) }
         for (code, error) in [(4, LastFMError.invalidToken), (9, .invalidSession), (10, .invalidCredentials), (13, .invalidCredentials),
                               (14, .authorizationPending), (15, .invalidToken), (16, .tryLater), (29, .rateLimited), (6, .rejected)] {
@@ -78,7 +77,63 @@ enum LastFMAPITests {
             await expect(error) { try await api.session(token: token) }
         }
         let missing = LastFMAPI(key: "", secret: "") { _ in preconditionFailure("Unexpected request") }
-        await expect(.invalidCredentials) { try await missing.token() }
+        await expect(.invalidCredentials) { try await missing.authorization() }
+    }
+
+    static let endpoint = "https://scrobble.example.org/v1/lastfm"
+
+    static func relayed() async throws {
+        let relay = LastFMRelay(endpoint: endpoint)!
+        let client = LastFMAPI(relay: relay) { request in
+            checkPrivacy(request)
+            precondition(request.httpMethod == "POST" && request.url?.absoluteString == endpoint)
+            precondition(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
+            let obj = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+            precondition(Set(obj.keys) == ["method", "params"])
+            let params = obj["params"] as! [String: String]
+            let response: String
+            switch obj["method"] as? String {
+            case "auth.getToken":
+                precondition(params.isEmpty)
+                response = #"{"token":"\#(ticket)","api_key":"\#(key)","url":"https://other.invalid"}"#
+            case "auth.getSession":
+                precondition(params == ["token": ticket])
+                response = #"{"session":{"key":"\#(sessionKey)","name":"private-marker"}}"#
+            case "track.scrobble":
+                precondition(params == ["sk": sessionKey, "track[0]": first.title, "artist[0]": first.artist,
+                                        "album[0]": first.album, "duration[0]": "242", "timestamp[0]": "1700000000"])
+                response = accepted
+            default: preconditionFailure("Unexpected relay method")
+            }
+            return (200, Data(response.utf8))
+        }
+        precondition(client.appKeys == nil && relay.notice.contains("scrobble.example.org"))
+        let (token, url) = try await client.authorization()
+        precondition(url.absoluteString == "https://www.last.fm/api/auth/?api_key=\(key)&token=\(ticket)")
+        let session = try await client.session(token: token)
+        precondition(session == sessionKey && client.isValidSessionKey(session))
+        let codes = try await client.submit([first], session: session)
+        precondition(codes == [0])
+        let injected = key + "&token=other"
+        let badIdentifier = try JSONSerialization.data(withJSONObject: ["token": "ticket", "api_key": injected])
+        for reply in [#"{"token":"ticket"}"#, #"{"token":"ticket","api_key":"bad-key"}"#,
+                      String(decoding: badIdentifier, as: UTF8.self)] {
+            let malformed = LastFMAPI(relay: relay) { _ in (200, Data(reply.utf8)) }
+            await expect(.invalidResponse) { try await malformed.authorization() }
+        }
+        for (status, reply, error) in [(302, accepted, LastFMError.invalidResponse),
+                                       (403, #"{"error":9}"#, .invalidSession),
+                                       (429, "", .rateLimited), (502, #"{"error":8}"#, .unavailable),
+                                       (503, #"{"error":11}"#, .tryLater)] {
+            let broken = LastFMAPI(relay: relay) { request in
+                precondition(request.url == relay.url, "No fallback to direct mode")
+                return (status, Data(reply.utf8))
+            }
+            await expect(error) { try await broken.submit([first], session: session) }
+        }
+        let large = ScrobbleTrack(artist: "A", title: String(repeating: "x", count: 192 * 1024),
+                                  album: "", duration: 180, timestamp: first.timestamp)
+        await expect(.invalidBatch) { try await client.submit([large], session: session) }
     }
 
     static func restoredCredentials() throws {
@@ -150,7 +205,7 @@ enum LastFMAPITests {
         let offline = LastFMAPI(key: key, secret: secret) { _ in
             throw NSError(domain: "private-marker", code: -1, userInfo: [NSLocalizedDescriptionKey: "private-marker"])
         }
-        await expect(.unavailable) { try await offline.token() }
+        await expect(.unavailable) { try await offline.authorization() }
         for code in [URLError.Code.notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed] {
             let client = LastFMAPI(key: key, secret: secret) { _ in throw URLError(code) }
             await expect(.offline) { try await client.submit([first], session: sessionKey) }
@@ -176,7 +231,21 @@ enum LastFMAPITests {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         try encoder.encode(pair).write(to: url)
+        let resource = root.appendingPathComponent("PoddropScrobbling.plist")
+        try encoder.encode(["endpoint": endpoint]).write(to: resource)
         guard let bundle = Bundle(url: root) else { preconditionFailure("Missing test bundle") }
+        precondition(LastFMRelay.configured(in: bundle)?.url.absoluteString == endpoint)
+        for invalid in ["http://example.org/v1/lastfm", "https://user@host.test/v1/lastfm",
+                        "https://user:pass@host.test/v1/lastfm", endpoint + "#fragment", endpoint + "?extra",
+                        endpoint + "/..", "https://host.test/wrong", "https://host.test/%761/lastfm",
+                        "https://bad host.test/v1/lastfm", "https://host.test:99999/v1/lastfm"] {
+            try encoder.encode(["endpoint": invalid]).write(to: resource)
+            precondition(LastFMRelay.configured(in: bundle) == nil)
+        }
+        try encoder.encode(["endpoint": endpoint, "secret": secret]).write(to: resource)
+        precondition(LastFMRelay.configured(in: bundle) == nil)
+        try FileManager.default.removeItem(at: resource)
+        precondition(LastFMRelay.configured(in: bundle) == nil)
         precondition(LastFMAppKeys.configured(in: bundle, environment: [:]) == pair)
         let overrides = ["PODDROP_LASTFM_KEY": ticket, "PODDROP_LASTFM_SECRET": sessionKey]
         precondition(LastFMAppKeys.configured(in: bundle, environment: overrides)
@@ -193,9 +262,10 @@ enum LastFMAPITests {
     static func main() async throws {
         try bundledCredentials()
         try await auth()
+        try await relayed()
         try restoredCredentials()
         try await scrobbles()
         await failures()
-        print("PASS Last.fm desktop authorization, local signing and credential validation, Unicode forms, 1–50 scrobbles and safe errors")
+        print("PASS Last.fm direct and relayed authorization, credential validation, Unicode, 1–50 scrobbles and safe errors")
     }
 }

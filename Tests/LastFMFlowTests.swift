@@ -48,6 +48,53 @@ enum LastFMFlowTests {
         return (200, Data(json.utf8))
     }
 
+    private static let relay = LastFMRelay(endpoint: "https://scrobble.example.org/v1/lastfm")!
+
+    @MainActor private static func relayPersistence(_ directory: URL) async throws {
+        let vault = MemoryStore()
+        let remote = LastFMAPI(relay: relay) { request in
+            precondition(request.url == relay.url)
+            let obj = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+            switch obj["method"] as? String {
+            case "auth.getToken":
+                return (200, try JSONSerialization.data(withJSONObject: ["token": "temporaryTicket", "api_key": String(repeating: "a", count: 32)]))
+            case "auth.getSession":
+                return (200, Data(#"{"session":{"name":"neverSaved","key":"relaySession"}}"#.utf8))
+            default:
+                preconditionFailure("Only authorization calls are expected")
+            }
+        }
+        let first = LastFM(directory: directory, credentials: vault, relay: relay)
+        await first.begin(remote, remember: true) { $0.host == "www.last.fm" }
+        await first.complete()
+        guard let stored = try vault.load() else { preconditionFailure("Missing relay session") }
+        let data = try JSONEncoder().encode(stored)
+        let record = try JSONDecoder().decode([String: String].self, from: data)
+        precondition(record == ["endpoint": relay.url.absoluteString, "session": "relaySession"])
+        let reloaded = try JSONDecoder().decode(LastFMCredentials.self, from: data)
+        try vault.save(reloaded)
+        let same = LastFM(directory: directory, credentials: vault, relay: relay)
+        await same.restoreConnection()
+        precondition(same.connected && same.saved && !same.hasAutoDevice)
+        precondition(reloaded.restoredAPI(relay: relay)?.relay == relay && reloaded.restoredAPI(relay: nil) == nil)
+        let different = LastFMRelay(endpoint: "https://other.example.org/v1/lastfm")!
+        let changed = LastFM(directory: directory, credentials: vault, relay: different)
+        await changed.restoreConnection()
+        let afterChange = try vault.load()
+        precondition(!changed.connected && afterChange == nil)
+        await first.clearConnection()
+        await first.begin(remote, remember: false) { _ in true }
+        await first.complete()
+        let temporary = try vault.load()
+        precondition(first.connected && !first.saved && temporary == nil)
+        let older = Data(#"{"appKeys":{"key":"personal","secret":"localOnly"},"session":"directSession"}"#.utf8)
+        let original = try JSONDecoder().decode(LastFMCredentials.self, from: older).restoredAPI(relay: relay)
+        precondition(original?.relay == nil && original?.appKeys?.key == "personal")
+        let mixed = Data(#"{"appKeys":{"key":"private","secret":"local"},"endpoint":"\#(relay.url.absoluteString)","session":"ambiguous"}"#.utf8)
+        let unsafe = try JSONDecoder().decode(LastFMCredentials.self, from: mixed)
+        precondition(unsafe.restoredAPI(relay: relay) == nil)
+    }
+
     @MainActor static func main() async throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("PoddropHistory-" + UUID().uuidString)
@@ -55,9 +102,10 @@ enum LastFMFlowTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let clock = Clock()
         let directory = root.appendingPathComponent("Receipts")
+        try await relayPersistence(directory)
         let vault = MemoryStore()
         func makeConnection() -> LastFM {
-            LastFM(directory: directory, credentials: vault, clock: { clock.read() })
+            LastFM(directory: directory, credentials: vault, relay: relay, clock: { clock.read() })
         }
         let fm = makeConnection()
         let model = PodModel(lastFM: fm)
@@ -97,7 +145,7 @@ enum LastFMFlowTests {
         await fm.complete()
         precondition(fm.connected && fm.saved && !fm.hasAutoDevice && !fm.authorizing)
         let stored = try vault.load()
-        precondition(stored == LastFMCredentials(appKeys: api.appKeys, session: "temporarySession"))
+        precondition(stored == LastFMCredentials(api: api, session: "temporarySession"))
         let encoded = String(decoding: try JSONEncoder().encode(stored), as: UTF8.self)
         precondition(!encoded.contains("neverSaved") && !encoded.contains("temporaryTicket"))
         try await render(model)
@@ -159,12 +207,13 @@ enum LastFMFlowTests {
         await restarted.retryStorage()
         precondition(restarted.saved && restarted.storageIssue == nil)
         await restarted.clearConnection()
-        try vault.save(LastFMCredentials(appKeys: api.appKeys, session: "bad token"))
+        try vault.save(LastFMCredentials(api: api, session: "bad token"))
         await restarted.restoreConnection()
         let damaged = try vault.load()
         precondition(!restarted.connected && damaged == nil)
 
-        let revoked = LastFMAPI(key: api.appKeys.key, secret: api.appKeys.secret) { request in
+        let keys = api.appKeys!
+        let revoked = LastFMAPI(key: keys.key, secret: keys.secret) { request in
             precondition(request.url?.host == "ws.audioscrobbler.com")
             let body = String(decoding: request.httpBody!, as: UTF8.self)
             if body.contains("auth.getToken") { return (200, Data(#"{"token":"temporaryTicket"}"#.utf8)) }
@@ -181,7 +230,7 @@ enum LastFMFlowTests {
         for word in ["temporaryTicket", "temporarySession", "neverSaved", "testSigningSecret", "TEST0000001", library.songs[0].artist] {
             precondition(!history.contains(word))
         }
-        print("PASS · Last.fm browser auth, restore, disconnect, revocation, keychain errors, opt out and receipt replay")
+        print("PASS · Last.fm browser auth, endpoint isolation, restore, disconnect, revocation, keychain errors, opt out and receipt replay")
     }
 
     @MainActor static func render(_ model: PodModel, suffix: String = "") async throws {

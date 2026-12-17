@@ -53,14 +53,14 @@ enum LegacyFMTests {
         try fm.restore()
         try check(!fm.connected && !fm.authorizing, "empty store")
         let page = try fm.begin(api, remember: true)
-        try check(page.host == "www.last.fm" && !page.absoluteString.contains(api.appKeys.secret), "authorization URL")
+        try check(page.host == "www.last.fm" && !page.absoluteString.contains(api.appKeys!.secret), "authorization URL")
         try check(fm.authorizing && !fm.connected, "waiting for authorization")
         fm.cancelAuthorization()
         try check(!fm.authorizing && !fm.connected && fixture.credentials == nil, "cancel authorization")
         _ = try fm.begin(api, remember: true)
         try fm.finish()
         try check(fm.connected && fm.remembered && !fm.authorizing, "remembered connection")
-        try check(fixture.credentials == LastFMCredentials(appKeys: api.appKeys, session: "temporarySession"), "session")
+        try check(fixture.credentials == LastFMCredentials(api: api, session: "temporarySession"), "session")
 
         let enabledAt = fixture.now
         func entry(_ id: UInt64, _ start: Int) -> ListeningEntry {
@@ -109,7 +109,34 @@ enum LegacyFMTests {
         try transient.finish()
         try check(transient.connected && !transient.remembered && fixture.credentials == nil, "session only")
         try transient.disconnect()
-        print("PASS Legacy Last.fm authorization, restore, manual and device-specific auto send, receipts and disconnect")
+        let relay = LastFMRelay(endpoint: "https://scrobble.example.org/v1/lastfm")!
+        let remote = LastFMAPI(relay: relay) { request in
+            precondition(request.url == relay.url)
+            let obj = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+            switch obj["method"] as? String {
+            case "auth.getToken":
+                return (200, try JSONSerialization.data(withJSONObject: ["token": "temporaryTicket", "api_key": String(repeating: "a", count: 32)]))
+            case "auth.getSession":
+                return (200, Data(#"{"session":{"key":"temporarySession"}}"#.utf8))
+            default: throw LastFMError.rejected
+            }
+        }
+        let newSession = LegacyScrobbler(directory: directory, store: fixture, relay: relay)
+        _ = try newSession.begin(remote, remember: true)
+        try newSession.finish()
+        try check(fixture.credentials?.appKeys == nil && fixture.credentials?.endpoint == relay.url.absoluteString,
+                  "relay session stores no app keys")
+        let same = LegacyScrobbler(directory: directory, store: fixture, relay: relay)
+        try same.restore()
+        try check(same.connected && same.remembered, "same endpoint")
+        let changed = LegacyScrobbler(directory: directory, store: fixture,
+                                       relay: LastFMRelay(endpoint: "https://other.example.org/v1/lastfm"))
+        do {
+            try changed.restore()
+            throw PodError("Reused session across domains")
+        } catch LastFMError.invalidSession {}
+        try check(!changed.connected && fixture.credentials == nil, "changed endpoint")
+        print("PASS Legacy Last.fm authorization, endpoint isolation, restore, manual and device-specific auto send, receipts and disconnect")
     }
 }
 #endif
