@@ -45,7 +45,12 @@ public extension ITunesDB {
                                      selected: Set<UInt32>) throws {
         let before = previous.masterPlaylists, after = masterPlaylists
         guard !before.isEmpty, before.count == after.count else { throw IndexFormat.invalid }
-        if previous.trackChunks.isEmpty && before.allSatisfy({ $0.browseObjects(52).isEmpty }) {
+        let missing = before.allSatisfy { $0.browseObjects(52).isEmpty && $0.browseObjects(53).isEmpty }
+        // Unsigned catalogs on older click-wheel players can rely entirely on
+        // the master playlist. Don't add modern jump tables to these files.
+        // Still check every member and reject orphaned or malformed indexes.
+        let indexless = missing && previous.root.u16(at: 0x30) == 0
+        if !indexless && previous.trackChunks.isEmpty && missing {
             ensureIndexes()
             rebuildIndexes()
             return
@@ -114,7 +119,7 @@ public extension ITunesDB {
                 if let target = newJumps[key], let bytes = result.jump { changes.append((target, bytes)) }
             }
         }
-        guard !changes.isEmpty else { throw IndexFormat.invalid }
+        guard indexless || !changes.isEmpty else { throw IndexFormat.invalid }
         for (chunk, bytes) in changes { chunk.trailing = bytes }
     }
 }

@@ -46,17 +46,52 @@ private enum CoverError: LocalizedError {
 /// Pure in-memory reader and append planner. The caller owns the transaction
 /// across ArtworkDB, iTunesDB and thumbnail files. No device I/O happens here.
 public enum ClassicArtwork {
-    private struct Format {
+    fileprivate struct Format {
         let id: UInt32
         let side: Int
         let stride: Int
         var size: Int { side * stride * 2 }
+
+        init(_ id: UInt32, _ side: Int, stride: Int? = nil) {
+            self.id = id
+            self.side = side
+            self.stride = stride ?? side
+        }
     }
-    private static let formats = [
-        Format(id: 1055, side: 128, stride: 128),
-        Format(id: 1060, side: 320, stride: 320),
-        Format(id: 1061, side: 55, stride: 56)
-    ]
+
+    // Music artwork only, little-endian RGB565. The iPod video, photo and
+    // first two nanos require an MHII per song even on a shared album.
+    // See libgpod/src/itdb_device.c, cover_art_info and supports_sparse_artwork.
+    public enum Profile: Sendable {
+        case classic, video, photo, earlyNano, nano3, nano4, nano5
+
+        fileprivate var perTrack: Bool {
+            switch self {
+            case .video, .photo, .earlyNano: return true
+            default: return false
+            }
+        }
+
+        fileprivate var formats: [Format] {
+            switch self {
+            case .classic, .nano3:
+                return [Format(1055,128), Format(1060,320), Format(1061,55,stride:56)]
+            case .video: return [Format(1028,100), Format(1029,200)]
+            case .photo: return [Format(1017,56), Format(1016,140)]
+            case .earlyNano: return [Format(1031,42), Format(1027,100)]
+            case .nano4:
+                return [Format(1055,128), Format(1071,240), Format(1074,50), Format(1078,80), Format(1084,240)]
+            case .nano5:
+                return [Format(1056,128), Format(1078,80), Format(1073,240), Format(1074,50)]
+            }
+        }
+
+        public func supports(headerSize: Int) -> Bool {
+            headerSize >= (perTrack ? 0x9c : 0x164)
+        }
+    }
+
+    private static let formats = Profile.classic.formats
 
     private static func list(_ root: Chunk, _ type: UInt16, _ tag: String) throws -> Chunk {
         let sets = root.children.filter { $0.magic == "mhsd" && $0.u16(at: 12) == type }
@@ -110,6 +145,86 @@ public enum ClassicArtwork {
 
     public static func records(in data: Data) throws -> [ClassicImage] {
         try list(parse(data), 1, "mhli").children.map(readImage)
+    }
+
+    // A drive can carry artwork from another iPod. Do not mix profile formats
+    // or incompatible strides in a single thumbnail file.
+    private static func resolve(_ profile: Profile, registry: Chunk, old: [ClassicImage]) throws -> [Format] {
+        var result = profile.formats
+        guard profile != .classic else { return result }
+        var sizes = [UInt32:UInt32]()
+        for item in registry.children {
+            guard item.magic == "mhif", item.header.count >= 24,
+                  sizes.updateValue(item.u32(at:20), forKey:item.u32(at:16)) == nil else { throw CoverError.structure }
+        }
+        if profile == .nano3, sizes[1061] == 56 * 56 * 2,
+           let index = result.firstIndex(where:{ $0.id == 1061 }) {
+            result[index] = Format(1061,56)
+        }
+        let expected = Dictionary(uniqueKeysWithValues:result.map { ($0.id,UInt32($0.size)) })
+        var accepted = expected
+        // Video and chapter images may share the registry with music artwork.
+        if profile == .nano3 || profile == .nano4 { accepted[1068] = 128 * 128 * 2 }
+        if profile == .nano3 { accepted[1029] = 200 * 200 * 2 }
+        for (id,size) in sizes where accepted[id] != size { throw CoverError.structure }
+        for image in old {
+            for slot in image.thumbnails where accepted[slot.formatID] != UInt32(slot.size) {
+                throw CoverError.structure
+            }
+        }
+        return result
+    }
+
+    public static func supports(_ data: Data, profile: Profile) -> Bool {
+        do {
+            let root = try parse(data)
+            let images = try list(root,1,"mhli").children.map(readImage)
+            guard Set(images.map(\.imageID)).count == images.count else { return false }
+            _ = try resolve(profile,registry:list(root,3,"mhlf"),old:images)
+            return true
+        } catch { return false }
+    }
+
+    /// Delete only unambiguous records owned by tracks removed in this edit.
+    /// Never compact or truncate .ithmb files while other songs can refer to
+    /// their offsets. Undo needs just the original ArtworkDB.
+    public static func removing(_ removed: Set<UInt64>, from database: Data,
+                                tracks: ITunesDB, profile: Profile) throws -> ClassicArtworkPlan? {
+        guard !removed.isEmpty else { return nil }
+        let root = try parse(database)
+        let table = try list(root,1,"mhli")
+        let images = try table.children.map(readImage)
+        guard Set(images.map(\.imageID)).count == images.count,
+              try list(root,2,"mhla").children.isEmpty else { return nil }
+        _ = try resolve(profile,registry:list(root,3,"mhlf"),old:images)
+        var gone = removed
+        gone.remove(0)
+        var users = [UInt32:[UInt64]]()
+        for track in tracks.trackChunks {
+            let id = track.u64(at:0x70)
+            gone.remove(id)
+            let link = track.u32(at:0x160)
+            if link != 0 { users[link,default:[]].append(id) }
+        }
+        var kept = [Chunk]()
+        for (entry, image) in zip(table.children, images) {
+            if gone.contains(image.dbid), image.imageID != 0 {
+                guard let remaining = users[image.imageID], let owner = remaining.first else { continue }
+                // A surviving track may still use the same sparse artwork.
+                if owner != 0, !profile.perTrack {
+                    entry.setU64(at:20,owner)
+                    if entry.header.count >= 64, entry.u32(at:60) == 1 {
+                        entry.setU32(at:56,UInt32(remaining.count))
+                    }
+                }
+            }
+            kept.append(entry)
+        }
+        table.children = kept
+        let data = Data(ChunkSerializer().serialize(root))
+        guard data != database else { return nil }
+        guard try records(in:data) == kept.map(readImage) else { throw CoverError.structure }
+        return ClassicArtworkPlan(database:data,appends:[:],links:[:])
     }
 
     /// Relocation preserves image IDs, reference counts, order, padding and
@@ -175,13 +290,12 @@ public enum ClassicArtwork {
         return result
     }
 
-    public static func link(imageID: UInt32, originalSize: UInt32, to mhit: Chunk) throws {
-        guard imageID > 0, mhit.magic == "mhit", mhit.header.count >= 0x164 else { throw CoverError.tracks }
+    public static func link(imageID: UInt32, originalSize: UInt32, to mhit: Chunk, profile: Profile = .classic) throws {
+        guard imageID > 0, mhit.magic == "mhit", profile.supports(headerSize: mhit.header.count) else { throw CoverError.tracks }
         mhit.setU16(at: 0x7C, 1)
-        mhit.setU16(at: 0x7E, 0xffff)
         mhit.setU32(at: 0x80, originalSize)
-        mhit.setU8(at: 0xa4, 1)
-        mhit.setU32(at: 0x160, imageID)
+        if mhit.header.count > 0xa4 { mhit.setU8(at: 0xa4, 1) }
+        if mhit.header.count >= 0x164 { mhit.setU32(at: 0x160, imageID) }
     }
 
     private static func decode(_ data: Data) -> CGImage? {
@@ -238,7 +352,7 @@ public enum ClassicArtwork {
         return Chunk(magic: tag, header: w.bytes, children: children, trailing: [], hasTotalLen: !Chunk.countHeaders.contains(tag))
     }
 
-    private static func fresh() -> Chunk {
+    private static func fresh(profile: Profile) -> Chunk {
         var datasets = [Chunk]()
         for (index, tag) in ["mhli", "mhla", "mhlf"].enumerated() {
             let section = record("mhsd", 96, [record(tag, 92)])
@@ -246,10 +360,10 @@ public enum ClassicArtwork {
             datasets.append(section)
         }
         let root = record("mhfd", 132, datasets)
-        root.setU32(at: 16, 6)
+        root.setU32(at: 16, profile.perTrack ? 2 : 6)
         root.setU32(at: 20, 3)
         root.setU32(at: 28, 100)
-        root.setU32(at: 48, 1)
+        root.setU32(at: 48, profile.perTrack ? 2 : 1)
         return root
     }
 
@@ -289,7 +403,7 @@ public enum ClassicArtwork {
         var highWater: [String: Int64] = [:]
         var index: [UInt32: Int] = [:]
 
-        init(sizes: [String: Int64], old: [ClassicImage]) {
+        init(sizes: [String: Int64], old: [ClassicImage], formats: [Format]) {
             original = sizes
             for item in old {
                 for t in item.thumbnails where !t.file.isEmpty {
@@ -315,21 +429,22 @@ public enum ClassicArtwork {
         }
     }
 
-    /// Each dictionary key is the track's persistent DBID. Identical cover
-    /// bytes share the same MHII record, as in iTunes on the Classic.
+    /// Each key is the track's persistent DBID. Only sparse devices may
+    /// share a single MHII record across multiple tracks.
     public static func plan(database: Data?, fileSizes: [String: Int64], covers: [UInt64: Data],
-                            tracks: ITunesDB) throws -> ClassicArtworkPlan {
-        let root = try database.map(parse) ?? fresh()
+                            tracks: ITunesDB, profile: Profile = .classic) throws -> ClassicArtworkPlan {
+        let root = try database.map(parse) ?? fresh(profile:profile)
         let table = try list(root, 1, "mhli")
         let registry = try list(root, 3, "mhlf")
         let old = try table.children.map(readImage)
         let requested = tracks.trackChunks.filter { covers[$0.u64(at: 0x70)] != nil }
         guard !covers.keys.contains(0), requested.count == covers.count,
               Set(requested.map { $0.u64(at: 0x70) }).count == requested.count,
-              requested.allSatisfy({ $0.header.count >= 0x164 }) else { throw CoverError.tracks }
+              requested.allSatisfy({ profile.supports(headerSize:$0.header.count) }) else { throw CoverError.tracks }
         guard !covers.isEmpty else {
             return ClassicArtworkPlan(database: database ?? Data(ChunkSerializer().serialize(root)), appends: [:], links: [:])
         }
+        let formats = try resolve(profile, registry:registry, old:old)
         for f in formats {
             let matches = registry.children.filter { $0.magic == "mhif" && $0.u32(at: 16) == f.id }
             if let entry = matches.first {
@@ -344,18 +459,19 @@ public enum ClassicArtwork {
         var occupied = Set(old.map(\.imageID))
         for t in tracks.trackChunks { occupied.insert(t.u32(at: 0x160)) }
         var next = max(root.u32(at: 28), 100)
-        var files = Storage(sizes: fileSizes, old: old)
+        var files = Storage(sizes: fileSizes, old: old, formats: formats)
         var links = [UInt64: UInt32]()
         var unique = [Data: Chunk]()
+        var added = 0
         for track in requested {
             let dbid = track.u64(at: 0x70)
             guard let raw = covers[dbid] else { throw CoverError.tracks }
-            if let reused = unique[raw] {
+            if !profile.perTrack, let reused = unique[raw] {
                 reused.setU32(at: 56, reused.u32(at: 56) + 1)
                 links[dbid] = reused.u32(at: 16)
                 continue
             }
-            guard unique.count < 1536 else { throw CoverError.size }
+            guard added < 1536 else { throw CoverError.size }
             guard let image = decode(raw) else { throw CoverError.image }
             while occupied.contains(next) && next < UInt32.max { next += 1 }
             guard next < UInt32.max else { throw CoverError.structure }
@@ -363,10 +479,12 @@ public enum ClassicArtwork {
             entry.setU32(at: 16, next)
             entry.setU64(at: 20, dbid)
             entry.setU32(at: 48, UInt32(raw.count))
-            entry.setU32(at: 56, 1)
-            entry.setU32(at: 60, 1)
-            entry.setU64(at: 72, 0x7ff8_0000_0000_0000)
-            entry.setU64(at: 80, 0x7ff8_0000_0000_0000)
+            if !profile.perTrack {
+                entry.setU32(at: 56, 1)
+                entry.setU32(at: 60, 1)
+                entry.setU64(at: 72, 0x7ff8_0000_0000_0000)
+                entry.setU64(at: 80, 0x7ff8_0000_0000_0000)
+            }
             for f in formats { entry.children.append(try files.append(image, format: f)) }
             // The iTunes v6 catalog also includes a small auxiliary object.
             if root.u32(at: 16) >= 6 {
@@ -379,7 +497,8 @@ public enum ClassicArtwork {
             }
             entry.setU32(at: 12, UInt32(entry.children.count))
             table.children.append(entry)
-            unique[raw] = entry
+            added += 1
+            if !profile.perTrack { unique[raw] = entry }
             links[dbid] = next
             occupied.insert(next)
             next += 1
@@ -387,8 +506,8 @@ public enum ClassicArtwork {
         root.setU32(at: 28, next)
         let data = Data(ChunkSerializer().serialize(root))
         let check = try records(in: data)
-        guard check.count == old.count + unique.count,
-              check.suffix(unique.count).allSatisfy({ image in
+        guard check.count == old.count + added,
+              check.suffix(added).allSatisfy({ image in
                   image.thumbnails.count == formats.count && image.thumbnails.allSatisfy { t in
                       guard let bytes = files.appends[t.file] else { return false }
                       let start = fileSizes[t.file] ?? 0
@@ -399,7 +518,7 @@ public enum ClassicArtwork {
         for track in requested {
             let dbid = track.u64(at: 0x70)
             guard let id = links[dbid], let raw = covers[dbid] else { throw CoverError.tracks }
-            try link(imageID: id, originalSize: UInt32(raw.count), to: track)
+            try link(imageID: id, originalSize: UInt32(raw.count), to: track, profile:profile)
         }
         return ClassicArtworkPlan(database: data, appends: files.appends, links: links)
     }
