@@ -1,5 +1,9 @@
 import Foundation
+#if PODDROP_LEGACY
+import CommonCrypto
+#else
 import CryptoKit
+#endif
 
 /// iTunesDB "hash58" checksum, required by iPod classic (all gens) and
 /// nano 3G/4G. Reimplemented from libgpod's BSD-licensed itdb_hash58.c.
@@ -15,9 +19,26 @@ public enum Hash58 {
     public static let offHash58 = 0x58        // 20 bytes — result lands here
 
     static func sha1(_ bytes: [UInt8]) -> [UInt8] {
+        #if PODDROP_LEGACY
+        var hash = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
+        var context = CC_SHA1_CTX()
+        CC_SHA1_Init(&context)
+        bytes.withUnsafeBytes { buffer in
+            guard let start = buffer.baseAddress else { return }
+            var consumed = 0
+            while consumed < buffer.count {
+                let count = min(buffer.count - consumed, Int(CC_LONG.max))
+                CC_SHA1_Update(&context, start.advanced(by: consumed), CC_LONG(count))
+                consumed += count
+            }
+        }
+        CC_SHA1_Final(&hash, &context)
+        return hash
+        #else
         var h = Insecure.SHA1()
         h.update(data: Data(bytes))
         return Array(h.finalize())
+        #endif
     }
 
     private static func gcd(_ a0: Int, _ b0: Int) -> Int {
