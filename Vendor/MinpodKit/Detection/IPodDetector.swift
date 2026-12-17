@@ -27,8 +27,8 @@ public final class IPodDetector {
 
     public func currentDevices() -> [IPodDevice] {
         let fm = FileManager.default
-        let urls = fm.mountedVolumeURLs(includingResourceValuesForKeys: [.volumeNameKey],
-                                        options: [.skipHiddenVolumes]) ?? []
+        let urls = (fm.mountedVolumeURLs(includingResourceValuesForKeys:[.volumeNameKey],options:[]) ?? [])
+            .filter { $0.deletingLastPathComponent().path == "/Volumes" }
         var devices: [IPodDevice] = []
         for url in urls {
             let control = url.appendingPathComponent("iPod_Control")
@@ -45,7 +45,7 @@ public final class IPodDetector {
         let deviceDir = url.appendingPathComponent("iPod_Control/Device")
         let info = DeviceInfo.read(deviceDir: deviceDir)
         // SysInfo is frequently empty on modern iPods; fall back to the USB GUID.
-        let guid = info.firewireGUID ?? FireWireGUID.lookup()
+        let guid = info.firewireGUID ?? VolumeUSB.info(for:url)?.guid
         return IPodDevice(
             mountPoint: url,
             volumeName: name,
@@ -69,13 +69,13 @@ struct DeviceInfo {
 
         // Plain-text SysInfo: "FirewireGuid: 0x000A2700..." etc.
         if let text = try? String(contentsOf: deviceDir.appendingPathComponent("SysInfo"), encoding: .utf8) {
-            for line in text.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+            for line in text.split(whereSeparator: \.isNewline) {
                 let parts = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
                 guard parts.count == 2 else { continue }
                 let key = parts[0].lowercased()
                 let value = parts[1]
                 switch key {
-                case "firewireguid": out.firewireGUID = normalizeGUID(value)
+                case "firewireguid": out.firewireGUID = normalizeGUID(value) ?? out.firewireGUID
                 case "modelnumstr": out.modelNumber = normalizeModel(value)
                 case "pszserialnumber", "serialnumber": out.serialNumber = value
                 default: break
@@ -88,16 +88,21 @@ struct DeviceInfo {
         if let data = try? Data(contentsOf: extURL),
            let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] {
             out.hasSysInfoExtended = true
-            if let g = plist["FireWireGUID"] as? String { out.firewireGUID = normalizeGUID(g) }
+            let guid = plist["FireWireGUID"] ?? plist["FirewireGuid"]
+            if let g = guid as? String { out.firewireGUID = normalizeGUID(g) ?? out.firewireGUID }
+            else if let g = guid as? NSNumber, g.uint64Value > 0 {
+                out.firewireGUID = String(format:"%016llX",g.uint64Value)
+            }
             if let m = plist["ModelNumber"] as? String { out.modelNumber = normalizeModel(m) }
             if let s = plist["SerialNumber"] as? String { out.serialNumber = s }
         }
         return out
     }
 
-    private static func normalizeGUID(_ raw: String) -> String {
+    private static func normalizeGUID(_ raw: String) -> String? {
         var s = raw.trimmingCharacters(in: .whitespaces).uppercased()
         if s.hasPrefix("0X") { s.removeFirst(2) }
+        guard s.utf8.count == 16, s.allSatisfy(\.isHexDigit), s.contains(where:{ $0 != "0" }) else { return nil }
         return s
     }
 

@@ -15,7 +15,12 @@ enum FireWireGUID {
     private static func scan(serviceClass: String) -> String? {
         guard let matching = IOServiceMatching(serviceClass) else { return nil }
         var iterator: io_iterator_t = 0
-        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS else {
+        #if PODDROP_LEGACY
+        let port = kIOMasterPortDefault
+        #else
+        let port = kIOMainPortDefault
+        #endif
+        guard IOServiceGetMatchingServices(port, matching, &iterator) == KERN_SUCCESS else {
             return nil
         }
         defer { IOObjectRelease(iterator) }
