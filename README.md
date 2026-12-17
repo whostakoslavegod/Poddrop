@@ -2,15 +2,13 @@
 
 Drag music from Finder to your iPod, remove whole folders and fix missing artwork. Poddrop works with Apple's stock firmware and runs on macOS in English and Russian.
 
-## Download Poddrop 2.2
+## Downloads
 
-| Mac | Download |
-| --- | --- |
-| Apple silicon, macOS 14 Sonoma or later | [Poddrop for Apple silicon](https://github.com/whostakoslavegod/Poddrop/releases/download/v2.2/Poddrop-2.2-Apple-Silicon-macOS.zip) |
-| Intel, macOS 14 Sonoma or later | [Poddrop for Intel](https://github.com/whostakoslavegod/Poddrop/releases/download/v2.2/Poddrop-2.2-Intel-macOS.zip) |
-| Intel, macOS 10.14 Mojave through 13 Ventura | [Poddrop Legacy Preview 3](https://github.com/whostakoslavegod/Poddrop/releases/download/v2.2/Poddrop-Legacy-2.2-preview3-Intel.zip) |
+**Poddrop 2.0** is the current download for macOS 14 Sonoma or later. It supports compatible iPod classic libraries and read-only browsing on iPod touch.
 
-[Release notes](https://github.com/whostakoslavegod/Poddrop/releases/tag/v2.2) / [SHA-256 checksums](https://github.com/whostakoslavegod/Poddrop/releases/download/v2.2/SHA256SUMS.txt) / [Device support](#device-support) / [Build from source](#build-and-test)
+**[Download for Apple silicon](https://github.com/whostakoslavegod/Poddrop/raw/refs/heads/main/docs/downloads/Poddrop-2.0-Apple-Silicon-macOS.zip)** / **[Download for Intel Mac](https://github.com/whostakoslavegod/Poddrop/raw/refs/heads/main/docs/downloads/Poddrop-2.0-Intel-macOS.zip)** / [Source code](Sources) / [Build instructions](#build-and-test) / [SHA-256](docs/downloads/SHA256SUMS.txt)
+
+**Poddrop 2.2** is available [as source code](#build-and-test). The new device profiles, Last.fm and the Legacy preview described below are part of 2.2. Packaged downloads are pending.
 
 ![Albums on an iPod Classic with cover art, song counts and album sizes](docs/assets/albums.png)
 
@@ -44,22 +42,23 @@ This iPod Classic holds 11,131 songs. Browse by folder or artist, search across 
 - **More iPods.** Both editions now handle older iPod libraries, including iPod video, mini, nano and shuffle. See [device support](#device-support) for test coverage.
 - **A cleaner sidebar.** Last.fm has its own tab. The controls at the bottom now fit on one row.
 
-## Install on your Mac
+## Install 2.0 on your Mac
 
-1. Open **Apple menu › About This Mac**. Check the chip or processor and the macOS version, then pick one ZIP above.
-2. Quit Poddrop, unzip the download and drag **Poddrop.app** or **Poddrop Legacy.app** to **Applications**. If you're upgrading from 2.0, replace the old app manually.
-3. These builds are signed locally and have not been notarized by Apple. Check the [SHA-256 checksums](https://github.com/whostakoslavegod/Poddrop/releases/download/v2.2/SHA256SUMS.txt) before opening. If macOS warns you, follow [Apple's instructions](https://support.apple.com/en-us/102445) only if you trust the download.
-4. Try the demo without a player, or connect an iPod by USB. Legacy also has **Run Self-Check**, which works offline with a temporary library.
+1. Open **Apple menu › About This Mac**. If the **Chip** field shows an Apple M-series chip, download the Apple silicon ZIP. If the **Processor** field lists Intel, download the Intel ZIP.
+2. Quit any previous version with ⌘Q. Double-click the ZIP in Finder and drag **Poddrop.app** into **Applications**. No separate audio tools are needed to run it.
+3. Open Poddrop. These builds are signed locally and have not been notarized by Apple. If macOS cannot verify the developer, confirm the source and verify the checksum before proceeding. Only for a copy you trust, use **System Settings › Privacy & Security › Open Anyway** after the first launch attempt. [Apple’s guide to opening downloaded apps](https://support.apple.com/en-us/102445)
+4. Choose **Try without an iPod** to explore the demo, or connect the player by USB. If prompted, allow access to removable volumes.
 
-To check a download, run the matching command in Terminal and compare the result with the published checksum.
+To verify a ZIP in Downloads, run the matching command and compare the output to the [published hashes](docs/downloads/SHA256SUMS.txt).
 
 ```sh
-shasum -a 256 ~/Downloads/Poddrop-2.2-Apple-Silicon-macOS.zip
-shasum -a 256 ~/Downloads/Poddrop-2.2-Intel-macOS.zip
-shasum -a 256 ~/Downloads/Poddrop-Legacy-2.2-preview3-Intel.zip
+shasum -a 256 ~/Downloads/Poddrop-2.0-Apple-Silicon-macOS.zip
+shasum -a 256 ~/Downloads/Poddrop-2.0-Intel-macOS.zip
 ```
 
 ## Device support
+
+The table covers Poddrop 2.2.
 
 **Back up your iPod before testing.** Poddrop uses an existing library. It can open a player read-only if it can't verify the format or device information. Let Finder finish syncing and turn off automatic music sync before editing. Eject the iPod after changes finish.
 
@@ -89,7 +88,7 @@ For iPod touch, unlock the player, confirm trust if asked and connect one touch 
 
 Open **Last.fm** before syncing the iPod with another app. Review the titles and times, select the plays and click **Scrobble**. Poddrop filters duplicates and only submits plays from the last 14 days. Some players keep just the latest timestamp for repeated plays of a song. Use **Export** to save a `.scrobbler.log` file without signing in.
 
-The three ZIPs in GitHub Releases are ready to connect. Click **Connect** and approve access in your browser. **Remember on this Mac** keeps the session in macOS Keychain. Poddrop never asks for your Last.fm password. Disconnect to remove the saved session.
+In 2.2, click **Connect** and approve access in your browser. **Remember on this Mac** keeps the session in macOS Keychain. Poddrop never asks for your Last.fm password. Disconnect to remove the saved session.
 
 **Building your own copy?** This repository excludes the Last.fm API key and shared secret. [Register your own Last.fm API application](https://www.last.fm/api/account/create) and enter its key and shared secret in the Last.fm tab to enable scrobbling. Keep them out of source control.
 
