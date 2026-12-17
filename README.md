@@ -2,15 +2,15 @@
 
 Drag music from Finder to your iPod, remove whole folders and fix missing artwork. Poddrop works with Apple's stock firmware and runs on macOS in English and Russian.
 
-## Download Poddrop 2.2
+## Download Poddrop 2.2.1
 
 | Mac | Download |
 | --- | --- |
-| Apple silicon, macOS 14 Sonoma or later | [Poddrop for Apple silicon](https://github.com/whostakoslavegod/Poddrop/releases/download/v2.2/Poddrop-2.2-Apple-Silicon-macOS.zip) |
-| Intel, macOS 14 Sonoma or later | [Poddrop for Intel](https://github.com/whostakoslavegod/Poddrop/releases/download/v2.2/Poddrop-2.2-Intel-macOS.zip) |
-| Intel, macOS 10.14 Mojave through 13 Ventura | [Poddrop Legacy Preview 3](https://github.com/whostakoslavegod/Poddrop/releases/download/v2.2/Poddrop-Legacy-2.2-preview3-Intel.zip) |
+| Apple silicon, macOS 14 Sonoma or later | [Poddrop for Apple silicon](https://github.com/whostakoslavegod/Poddrop/releases/download/v2.2.1/Poddrop-2.2.1-Apple-Silicon-macOS.zip) |
+| Intel, macOS 14 Sonoma or later | [Poddrop for Intel](https://github.com/whostakoslavegod/Poddrop/releases/download/v2.2.1/Poddrop-2.2.1-Intel-macOS.zip) |
+| Intel, macOS 10.14 Mojave through 13 Ventura | [Poddrop Legacy Preview 4](https://github.com/whostakoslavegod/Poddrop/releases/download/v2.2.1/Poddrop-Legacy-2.2.1-preview4-Intel.zip) |
 
-[Release notes](https://github.com/whostakoslavegod/Poddrop/releases/tag/v2.2) / [SHA-256 checksums](https://github.com/whostakoslavegod/Poddrop/releases/download/v2.2/SHA256SUMS.txt) / [Device support](#device-support) / [Build from source](#build-and-test)
+[Release notes](https://github.com/whostakoslavegod/Poddrop/releases/tag/v2.2.1) / [SHA-256 checksums](https://github.com/whostakoslavegod/Poddrop/releases/download/v2.2.1/SHA256SUMS.txt) / [Device support](#device-support) / [Build from source](#build-and-test)
 
 ![Albums on an iPod Classic with cover art, song counts and album sizes](docs/assets/albums.png)
 
@@ -37,6 +37,12 @@ This iPod Classic holds 11,131 songs. Browse by folder or artist, search across 
 
 </details>
 
+## What's new in 2.2.1
+
+After an import, Poddrop reads the library back from your iPod and opens **All Songs → Recently Added**. The newest songs appear at the top. Blue dates mark the tracks you just copied. If every file was skipped, you stay in the current view.
+
+You can also choose **Recently Added** from the Sort menu in All Songs. Tracks without a date appear last. This works in both Poddrop and Poddrop Legacy.
+
 ## What's new in 2.2
 
 - **Last.fm scrobbling.** Review your plays before sending them or export a listening log offline.
@@ -48,15 +54,15 @@ This iPod Classic holds 11,131 songs. Browse by folder or artist, search across 
 
 1. Open **Apple menu › About This Mac**. Check the chip or processor and the macOS version, then pick one ZIP above.
 2. Quit Poddrop, unzip the download and drag **Poddrop.app** or **Poddrop Legacy.app** to **Applications**. If you're upgrading from 2.0, replace the old app manually.
-3. These builds are signed locally and have not been notarized by Apple. Check the [SHA-256 checksums](https://github.com/whostakoslavegod/Poddrop/releases/download/v2.2/SHA256SUMS.txt) before opening. If macOS warns you, follow [Apple's instructions](https://support.apple.com/en-us/102445) only if you trust the download.
+3. These builds are signed locally and have not been notarized by Apple. Check the [SHA-256 checksums](https://github.com/whostakoslavegod/Poddrop/releases/download/v2.2.1/SHA256SUMS.txt) before opening. If macOS warns you, follow [Apple's instructions](https://support.apple.com/en-us/102445) only if you trust the download.
 4. Try the demo without a player, or connect an iPod by USB. Legacy also has **Run Self-Check**, which works offline with a temporary library.
 
 To check a download, run the matching command in Terminal and compare the result with the published checksum.
 
 ```sh
-shasum -a 256 ~/Downloads/Poddrop-2.2-Apple-Silicon-macOS.zip
-shasum -a 256 ~/Downloads/Poddrop-2.2-Intel-macOS.zip
-shasum -a 256 ~/Downloads/Poddrop-Legacy-2.2-preview3-Intel.zip
+shasum -a 256 ~/Downloads/Poddrop-2.2.1-Apple-Silicon-macOS.zip
+shasum -a 256 ~/Downloads/Poddrop-2.2.1-Intel-macOS.zip
+shasum -a 256 ~/Downloads/Poddrop-Legacy-2.2.1-preview4-Intel.zip
 ```
 
 ## Device support
@@ -102,6 +108,8 @@ The official builds use the [Poddrop service](https://poddrop-scrobbles.i-1e2c.c
 Audio conversion runs locally. Poddrop reads thumbnails from the player. Online artwork lookup is enabled by default and can be turned off in Settings. It can send artist and album names to MusicBrainz and Deezer and fetch images from Cover Art Archive and Deezer. Track lists are compared locally. Mac-side backups and folder maps live under `~/Library/Application Support/Poddrop`.
 
 ## Build and test
+
+The latest downloads are **2.2.1**. The app code in the repository and GitHub’s automatic source archives is still **2.2**. Source updates are planned roughly every third release.
 
 Install Apple’s Command Line Tools for Xcode with Swift 6.1 or later. Clone the repository and open its directory.
 
