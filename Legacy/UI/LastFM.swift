@@ -13,11 +13,11 @@ extension LegacyApp {
         let automatic = inserted && current?.ejectable == true && fm.hasAutoDevice
         guard visible || automatic else { return }
         let model = fm
-        run(tr("Проверяю прослушивания…","Checking play history…"),cancellable:true,work:{ _ -> (String?,String?) in
-            var warning: String?
+        run(tr("Проверяю прослушивания…","Checking play history…"),cancellable:true,work:{ _ -> (Error?,String?) in
+            var warning: Error?
             model.clearDevice()
             if visible {
-                do { try model.restore() } catch { warning = error.localizedDescription }
+                do { try model.restore() } catch { warning = error }
             }
             if let current, let store = current.store, current.demo == nil {
                 try model.load(store.listeningSnapshot(current.library))
@@ -26,10 +26,10 @@ extension LegacyApp {
             return (warning,nil)
         },done:{ warning, sent in
             if visible {
-                self.fmKeychainBlocked = warning != nil && !model.needsRemoval
+                self.fmKeychainBlocked = warning != nil && (warning as? LastFMError) != .invalidSession && !model.needsRemoval
                 self.refreshFMRows()
             }
-            if let text = warning ?? sent { self.status(text) }
+            if let text = warning?.localizedDescription ?? sent { self.status(text) }
             else { self.selectionStatus() }
         },failed:{
             if visible { self.refreshFMRows() }
@@ -125,7 +125,7 @@ extension LegacyApp {
         pane.fmConnect.toolTip = linked ? (fm.remembered ? tr("Сеанс в Связке ключей","Session saved in Keychain") :
             tr("До выхода из Poddrop","Until you quit Poddrop")) : nil
         pane.fmKey.title = pending ? tr("Отмена","Cancel") : tr("Свой ключ…","My Key…")
-        pane.fmKey.isHidden = linked || issue || (!pending && appKeys == nil)
+        pane.fmKey.isHidden = linked || issue || (!pending && appKeys == nil && fm.relay == nil)
         pane.fmRemember.isHidden = linked || issue || pending
         pane.fmSelect.isHidden = fmRows.isEmpty
         pane.fmSelect.state = count == 0 ? .off : count == fmRows.count ? .on : .mixed
@@ -207,13 +207,17 @@ extension LegacyApp {
             run(tr("Проверяю доступ…","Checking access…"),cancellable:true,work:{ _ in try model.finish() },
                 done:{ self.refreshFMRows(preserving:chosen) },
                 failed:{ self.refreshFMRows(preserving:chosen) })
+        } else if let relay = model.relay {
+            if confirm(tr("Подключить Last.fm?","Connect Last.fm?"),relay.notice,
+                       action:tr("Открыть Last.fm","Open Last.fm")) {
+                beginLastFM(LastFMAPI(relay:relay))
+            }
         } else if let appKeys {
-            beginLastFM(appKeys)
+            beginLastFM(LastFMAPI(key:appKeys.key,secret:appKeys.secret))
         } else { customLastFM() }
     }
 
-    private func beginLastFM(_ keys:LastFMAppKeys) {
-        let api = LastFMAPI(key:keys.key,secret:keys.secret)
+    private func beginLastFM(_ api:LastFMAPI) {
         let remember = pane.fmRemember.state == .on, model = fm, chosen = chosenFM
         run(tr("Подключаю Last.fm…","Connecting to Last.fm…"),cancellable:true,work:{ _ in
             try model.begin(api,remember:remember)
@@ -234,6 +238,8 @@ extension LegacyApp {
         }
         let dialog = NSAlert()
         dialog.messageText = tr("Ключи приложения Last.fm","Last.fm app keys")
+        dialog.informativeText = tr("С вашими ключами Poddrop отправляет прослушивания напрямую в Last.fm.",
+                                    "With your own keys, Poddrop sends plays directly to Last.fm.")
         let form = NSView(frame:NSRect(x:0,y:0,width:316,height:68))
         let key = NSSecureTextField(frame:NSRect(x:0,y:37,width:316,height:24))
         let secret = NSSecureTextField(frame:NSRect(x:0,y:4,width:316,height:24))
@@ -255,6 +261,6 @@ extension LegacyApp {
             message("Last.fm",tr("Проверьте ключ и секрет приложения.","Check the API key and shared secret."))
             return
         }
-        beginLastFM(LastFMAppKeys(key:fields[0],secret:fields[1]))
+        beginLastFM(LastFMAPI(key:fields[0],secret:fields[1]))
     }
 }
