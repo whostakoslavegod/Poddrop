@@ -37,8 +37,8 @@ enum ArtistRows {
         let artists = rows([], "", .largest)
         try check(artists.map(\.name) == ["Атлас", "Вектор", tr("Без исполнителя", "Unknown Artist")])
         try check(artists.map(\.bytes) == [16_000_000, 7_000_000, 1_000_000])
-        try check(artists[0].subtitle == tr("2 альбома · 3 трека", "2 albums · 3 songs"))
-        try check(artists[2].subtitle == tr("1 альбом · 1 трек", "1 album · 1 song"))
+        try check(artists[0].subtitle == tr("2 альбома, 3 трека", "2 albums, 3 songs"))
+        try check(artists[2].subtitle == tr("1 альбом, 1 трек", "1 album, 1 song"))
         try check(rows([], " атЛАС ").first?.songs.count == 3 && rows([], "Луна").isEmpty)
         try check(rows([], "Двойник").isEmpty && rows([], "Входящие").isEmpty)
         try check(rows([], "", .smallest, size: SizeRange(lower: 7_000_000)).map(\.name) == ["Вектор", "Атлас"])
@@ -47,7 +47,11 @@ enum ArtistRows {
         try check(blank.title == tr("Без альбома", "Unknown Album") && rows([unknown, blank]).map(\.name) == ["Безымянная"])
         let albums = rows([atlas])
         try check(albums.map(\.name) == ["Архив", "Двойник"])
-        try check(albums.map(\.subtitle) == [tr("1 трек", "1 song"), tr("2 трека · 2020", "2 songs · 2020")])
+        try check(albums.map(\.subtitle) == [tr("1 трек", "1 song"), tr("2 трека (2020)", "2 songs (2020)")])
+        let albumRow = BrowserRow(folder: songs[0].albumKey, songs: Array(songs.prefix(2)), mode: .albums)
+        try check(albumRow.subtitle == tr("Атлас (2 трека)", "Атлас (2 songs)"))
+        try check(BrowserRow(folder: nil, songs: [songs[0]]).subtitle == "Атлас feat. Луна – Двойник")
+        try check(BrowserRow(folder: nil, songs: [songs[5]]).subtitle == "Сфера")
         try check(rows([atlas], "Атлас").isEmpty && rows([atlas], "Финал").isEmpty)
         try check(rows([atlas], "двой", size: SizeRange(lower: 7_000_000, upper: 7_000_000)).first?.songs.count == 2)
         try check(rows([atlas], "", .nameReverse).map(\.name) == ["Двойник", "Архив"])
@@ -64,10 +68,10 @@ enum ArtistRows {
         selection.tap(artists[1].id, in: artists, range: true, additive: false)
         let request = RemovalRequest(rows: artists.filter { selection.keys.contains($0.id) }, fingerprint: library.fingerprint)
         try check(request.folders == 2 && request.ids == [101, 102, 103, 104, 106] && request.total == 23_000_000)
-        for (n, expected) in [(11, "11 альбомов · 11 треков"), (14, "14 альбомов · 14 треков"),
-                              (21, "21 альбом · 21 трек"), (22, "22 альбома · 22 трека")] {
+        for (n, expected) in [(11, "11 альбомов, 11 треков"), (14, "14 альбомов, 14 треков"),
+                              (21, "21 альбом, 21 трек"), (22, "22 альбома, 22 трека")] {
             let tracks = (1...n).map { song(UInt32($0), "Атлас", "Том \($0)", "Свет", 1) }
-            try check(BrowserRow(folder: atlas, songs: tracks, mode: .artists).subtitle == tr(expected, "\(n) albums · \(n) songs"))
+            try check(BrowserRow(folder: atlas, songs: tracks, mode: .artists).subtitle == tr(expected, "\(n) albums, \(n) songs"))
         }
     }
 }

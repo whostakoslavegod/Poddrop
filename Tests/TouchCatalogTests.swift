@@ -35,6 +35,32 @@ enum TouchCatalogTests {
         print("PASS · iPod touch JPEG framing, invalid records, cache")
     }
 
+    // Feed the helper's catalog envelope directly. No USB or MobileDevice calls.
+    private static func checkGenerations(_ database: Data, songs: [Track]) throws {
+        let header = Data("PDT1".utf8)
+        let examples: [(UInt8, String?)] = [(0,nil), (5,"iPod5,1"), (6,"iPod7,1"), (7,"iPod9,1")]
+        for (number, model) in examples {
+            let frame = Data([0]) + header + Data([number]) + database
+            let library = try TouchMedia.catalog(frame.dropFirst())
+            let detail = TouchMedia.detail(0x12aa, model: library.device.modelNumber)
+            guard library.isTouch, library.readOnly != nil, library.undo == nil,
+                  library.device.modelNumber == model, library.device.serialNumber == nil,
+                  library.device.firewireGUID == nil, library.songs == songs,
+                  library.fingerprint == PodStore.digest(database),
+                  (number == 0 ? detail == nil : detail?.hasPrefix(String(number)) == true)
+            else { throw Failure.mismatch }
+        }
+        guard TouchMedia.detail(0x12aa) == nil,
+              TouchMedia.detail(0x12aa, model: "iPhone7,1") == nil,
+              TouchMedia.detail(0x129e, model: "iPod7,1") == TouchMedia.detail(0x129e),
+              TouchMedia.detail(0x129e)?.hasPrefix("4") == true else { throw Failure.mismatch }
+        let malformed = [Data(), header, header + Data([5]), database,
+                         Data("PDT2".utf8) + Data([6]) + database, header + Data([8]) + database]
+        for packet in malformed {
+            guard (try? TouchMedia.catalog(packet)) == nil else { throw Failure.acceptedCorruption }
+        }
+    }
+
     static func run() throws {
         let headerSize = 0x134
         func chunk(_ tag: String, _ length: Int, _ children: [Chunk] = []) -> Chunk {
@@ -104,6 +130,8 @@ enum TouchCatalogTests {
         guard try TouchCatalog.songs(from: packed) == songs,
               try TouchCatalog.songs(from: (Data([0]) + packed).dropFirst()) == songs
         else { throw Failure.mismatch }
+        try checkGenerations(plain, songs: songs)
+        try checkGenerations(packed, songs: songs)
 
         func reject(_ invalid: Data) throws {
             do { _ = try TouchCatalog.songs(from: invalid) } catch { return }

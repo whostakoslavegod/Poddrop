@@ -42,6 +42,11 @@ struct NavigationTests {
         }
         func wait() async throws {
             try await Task.sleep(nanoseconds: 300_000_000)
+            // Opening a simulated touch completes on a separate task. Wait for
+            // the load itself on busy machines before asserting view state.
+            for _ in 0..<100 where model.busy != nil {
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
             view.layoutSubtreeIfNeeded()
         }
         func offset() throws -> CGFloat {
@@ -82,6 +87,7 @@ struct NavigationTests {
                 let gap = frames.map { $0.minY - panel.maxY }.min()!
                 print(name, "gap under buttons", gap, "pt", "panel", panel, "buttons", frames)
                 guard gap >= 6 else { throw PodError("Sidebar overlaps the title bar") }
+                guard panel.minY >= 6 else { throw PodError("Sidebar is clipped at the bottom") }
             } else if model.library != nil, NSClassFromString("NSGlassEffectView") != nil,
                       !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency,
                       !NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
@@ -119,7 +125,7 @@ struct NavigationTests {
         let tracks = examples.rows(mode: .artists, trail: model.trail, search: "")
         guard tracks.count == 12, tracks.allSatisfy({ $0.kind == .track }) else { throw PodError.invalid }
         for row in tracks {
-            guard await source.image(for: row.songs[0]) === image else { throw PodError("Track artwork mismatch") }
+            guard await source.image(for: row.songs[0]) === image, await source.image(forDBID: row.songs[0].dbid) === image else { throw PodError("Track artwork mismatch") }
         }
         model.goBack()
         guard model.query == "Apollo", model.trail == [key] else { throw PodError.invalid }

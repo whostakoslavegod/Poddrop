@@ -54,7 +54,7 @@ enum RemovalTests {
         try check(try Data(contentsOf: urls[2]) == files[2] && Data(contentsOf: store.device.sysInfoURL) == sysInfo)
         let edited = try ITunesDB.read(from: store.device)
         try check(edited.roundTripsExactly() && edited.masterPlaylists.count == 2)
-        try check(edited.userPlaylists.first?.name == "В пути" && edited.userPlaylists.first?.id == 502)
+        try check(edited.userPlaylists.first?.name == tr("В пути", "On the Road") && edited.userPlaylists.first?.id == 502)
         let allLists = edited.root.descendants("mhyp")
         try check(allLists.count == 4 && allLists.allSatisfy {
             $0.u32(at: 16) == 1 && $0.descendants("mhip").map { $0.u32(at: 24) } == [103]

@@ -120,7 +120,7 @@ enum GroupingTests {
         try check(grouped.songs.map(\.id) == library.songs.map(\.id))
         try check(grouped.songs.allSatisfy { $0.artist == "Автор" && $0.albumArtist == "Автор" && $0.album == "Начало" })
         let titles = grouped.songs.map(\.title)
-        try check(titles[0] == "Прилив" && titles[1].contains("Отлив") && titles[2].contains("Полюс (Live)"))
+        try check(titles[0] == tr("Прилив", "High Tide") && titles[1].contains("Отлив") && titles[2].contains("Полюс (Live)"))
         try check(titles[1].components(separatedBy: "Гость").count == 2)
         try check(titles[2].components(separatedBy: "Друг").count == 2)
         try check(grouped.songs.map(\.playCount) == library.songs.map(\.playCount))

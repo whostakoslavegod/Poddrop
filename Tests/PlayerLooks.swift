@@ -45,7 +45,7 @@ enum PlayerLooks {
         for (product, body) in products {
             try check(PlayerLook.identify(model: nil, usb: product) == PlayerLook(body))
         }
-        try check(PlayerLook.identify(model: nil, usb: 0x1202) == .unknown)
+        try check(PlayerLook.identify(model: nil, usb: 0x1202) == PlayerLook(.original))
         try check(PlayerLook.identify(model: "MB257", usb: 0x1261) == .classic)
         try check(PlayerLook.identify(model: "MB257", usb: 0x1262) == PlayerLook(.nano3, .red))
         try check(PlayerLook.identify(model: "MB029", usb: 0xffff) == PlayerLook(.classic, .silver))

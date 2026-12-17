@@ -2,7 +2,7 @@ import Foundation
 import CoreGraphics
 import MinpodKit
 
-/// Two generated solid-color PNGs produce three native formats and a shared MHII.
+/// Two solid-color PNGs exercise native thumbnails and shared or per-track MHII records.
 enum PodThumbnailsTests {
     private static func check(_ ok: Bool, line: Int = #line) throws {
         if !ok { throw PodError("PodThumbnailsTests.swift, строка \(line)") }
@@ -71,6 +71,52 @@ enum PodThumbnailsTests {
         }
     }
 
+    private static func deviceImages(at root: URL, original: Data, covers: [UInt64: Data]) async throws {
+        // A copy without a SysInfo file must still be readable from its own ArtworkDB.
+        let device = IPodDevice(mountPoint: root, volumeName: "Artwork", firewireGUID: nil,
+                                modelNumber: nil, serialNumber: nil, family: .unknown)
+        let store = PodStore(device)
+        let fm = FileManager.default
+        try fm.createDirectory(at: store.artDirectory, withIntermediateDirectories: true)
+        let profiles: [(ClassicArtwork.Profile, [(Int, Int)])] = [
+            (.video, [(1028,100), (1029,200)]),
+            (.photo, [(1017,56), (1016,140)]),
+            (.earlyNano, [(1027,100), (1031,42)]),
+            (.nano3, [(1055,128), (1061,56), (1060,320)]),
+            (.nano4, [(1055,128), (1078,80), (1074,50), (1071,240), (1084,240)]),
+            (.nano5, [(1056,128), (1078,80), (1074,50), (1073,240)])
+        ]
+        for (profile, formats) in profiles {
+            let db = try ITunesDB.parse(original)
+            var seed: Data?
+            if profile == .nano3 {
+                // Some nano 3 libraries use 56 visible pixels instead of 55 plus padding.
+                let base = try ClassicArtwork.plan(database: nil, fileSizes: [:], covers: covers, tracks: db, profile: profile)
+                let index = try ChunkParser(base.database).parse()
+                guard let list = index.descendants("mhli").first,
+                      let format = index.descendants("mhif").first(where: { $0.u32(at: 16) == 1061 }) else { throw PodError.file }
+                list.children.removeAll()
+                format.setU32(at: 20, 56 * 56 * 2)
+                seed = Data(ChunkSerializer().serialize(index))
+            }
+            let plan = try ClassicArtwork.plan(database: seed, fileSizes: [:], covers: covers, tracks: db, profile: profile)
+            try plan.database.write(to: store.artIndex)
+            for (file, data) in plan.appends { try data.write(to: store.artDirectory.appendingPathComponent(file)) }
+            var songs = db.tracks
+            if [.video, .photo, .earlyNano].contains(profile) {
+                for i in songs.indices { songs[i].artworkID = 0 }
+            }
+            // Drop each preferred file in turn to exercise the smaller and full-size fallbacks.
+            for (id, side) in formats {
+                let loader = PodThumbnails(device: device, songs: songs)
+                try color(await loader.image(for: songs[1]), width: side, red: true)
+                try color(await loader.image(forDBID: songs[2].dbid), width: side, red: false)
+                try fm.removeItem(at: store.artDirectory.appendingPathComponent("F\(id)_1.ithmb"))
+            }
+            try check(await PodThumbnails(device: device).image(for: songs) == nil)
+        }
+    }
+
     static func run() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("Poddrop-Thumbnails-" + UUID().uuidString)
@@ -87,6 +133,7 @@ enum PodThumbnailsTests {
               let blue = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgYPiPAw0pCQCpcD/BFMrqcwAAAABJRU5ErkJggg==")
         else { throw PodError.file }
         let covers = Dictionary(uniqueKeysWithValues: db.tracks.map { ($0.dbid, $0.id == 103 ? blue : red) })
+        try await deviceImages(at: root.appendingPathComponent("Copy"), original: original, covers: covers)
         let plan = try ClassicArtwork.plan(database: nil, fileSizes: [:], covers: covers, tracks: db)
         let songs = db.tracks
         try check(songs.count == 3 && songs[0].artworkID != 0 && songs[0].artworkID == songs[1].artworkID)
