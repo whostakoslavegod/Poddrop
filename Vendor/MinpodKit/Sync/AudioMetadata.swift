@@ -22,7 +22,60 @@ public struct AudioMetadata: Sendable {
     /// Audio extensions an iPod classic / nano / video can play.
     public static let supportedExtensions: Set<String> = ["mp3", "m4a", "aac", "aif", "aiff", "wav", "m4b", "alac"]
 
+    // AVFoundation's asynchronous loaders were added after Mojave. Normalize
+    // values once at the boundary so both builds share the exact same tag parser.
+    private struct Tag {
+        let item: AVMetadataItem
+        var text: String?
+        var data: Data?
+        var number: NSNumber?
+
+        var isPicture: Bool { item.commonKey == .commonKeyArtwork }
+        var isTrack: Bool {
+            switch item.identifier {
+            case .id3MetadataTrackNumber, .iTunesMetadataTrackNumber: return true
+            default: return item.identifier?.rawValue.hasPrefix("vorb/") == true
+            }
+        }
+        var needsData: Bool { isPicture || item.identifier == .iTunesMetadataTrackNumber }
+    }
+
+    #if PODDROP_LEGACY
+    // Called on the serial import worker, never on the AppKit thread.
+    public static func read(url: URL) -> AudioMetadata {
+        let asset = AVURLAsset(url: url)
+        let track = asset.tracks(withMediaType: .audio).first
+        let tags = asset.metadata.map { item -> Tag in
+            var tag = Tag(item: item)
+            if tag.needsData { tag.data = item.dataValue }
+            if !tag.isPicture { tag.text = item.stringValue }
+            if tag.isTrack && tag.text == nil { tag.number = item.numberValue }
+            return tag
+        }
+        return decode(url: url, duration: asset.duration, tags: tags, rate: track?.estimatedDataRate,
+                      format: (track?.formatDescriptions as? [CMFormatDescription])?.first)
+    }
+    #else
     public static func read(url: URL) async -> AudioMetadata {
+        let asset = AVURLAsset(url: url)
+        let duration = try? await asset.load(.duration)
+        var tags = [Tag]()
+        for item in (try? await asset.load(.metadata)) ?? [] {
+            var tag = Tag(item: item)
+            if tag.needsData { tag.data = try? await item.load(.dataValue) }
+            if !tag.isPicture { tag.text = try? await item.load(.stringValue) }
+            if tag.isTrack && tag.text == nil { tag.number = try? await item.load(.numberValue) }
+            tags.append(tag)
+        }
+        let track = try? await asset.loadTracks(withMediaType: .audio).first
+        let rate = try? await track?.load(.estimatedDataRate)
+        let format = try? await track?.load(.formatDescriptions).first
+        return decode(url: url, duration: duration, tags: tags, rate: rate, format: format)
+    }
+    #endif
+
+    private static func decode(url: URL, duration: CMTime?, tags: [Tag], rate: Float?,
+                               format: CMFormatDescription?) -> AudioMetadata {
         let ext = url.pathExtension.lowercased()
         let fileSize = (try? UInt32(clamping: FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int ?? 0)) ?? 0
         let fallbackTitle = url.deletingPathExtension().lastPathComponent
@@ -34,46 +87,33 @@ public struct AudioMetadata: Sendable {
             artworkData: nil
         )
 
-        let asset = AVURLAsset(url: url)
-
-        if let duration = try? await asset.load(.duration) {
+        if let duration {
             let seconds = CMTimeGetSeconds(duration)
             if seconds.isFinite && seconds > 0 && seconds < 4294967 { meta.durationMS = UInt32(seconds * 1000) }
         }
 
-        if let items = try? await asset.load(.metadata) {
-            for item in items {
-                guard let common = item.commonKey else { continue }
-                if common == .commonKeyArtwork {
-                    if meta.artworkData == nil, let data = try? await item.load(.dataValue), !data.isEmpty {
-                        meta.artworkData = data
-                    }
-                    continue
-                }
-                let value = try? await item.load(.stringValue)
-                switch common {
-                case .commonKeyTitle: if let v = value, !v.isEmpty { meta.title = v }
-                case .commonKeyArtist, .commonKeyAuthor:
-                    if meta.artist.isEmpty, let v = value, !v.isEmpty { meta.artist = v }
-                case .commonKeyAlbumName: if let v = value, !v.isEmpty { meta.album = v }
-                case .commonKeyType: if let v = value, !v.isEmpty { meta.genre = v }
-                default: break
-                }
+        for tag in tags {
+            guard let common = tag.item.commonKey else { continue }
+            if common == .commonKeyArtwork {
+                if meta.artworkData == nil, let data = tag.data, !data.isEmpty { meta.artworkData = data }
+                continue
             }
-            await extractExtras(from: items, into: &meta)
+            guard let text = tag.text, !text.isEmpty else { continue }
+            switch common {
+            case .commonKeyTitle: meta.title = text
+            case .commonKeyArtist, .commonKeyAuthor:
+                if meta.artist.isEmpty { meta.artist = text }
+            case .commonKeyAlbumName: meta.album = text
+            case .commonKeyType: meta.genre = text
+            default: break
+            }
         }
+        extractExtras(from: tags, into: &meta)
 
-        if let track = try? await asset.loadTracks(withMediaType: .audio).first {
-            if let rate = try? await track.load(.estimatedDataRate), rate > 0 && rate < 4e12 {
-                meta.bitrate = UInt32(rate / 1000.0)
-            }
-            if let descs = try? await track.load(.formatDescriptions),
-               let desc = descs.first {
-                if let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee {
-                    meta.isAppleLossless = asbd.mFormatID == kAudioFormatAppleLossless
-                    if asbd.mSampleRate > 0 && asbd.mSampleRate < 1e7 { meta.sampleRate = UInt32(asbd.mSampleRate) }
-                }
-            }
+        if let rate, rate > 0 && rate < 4e12 { meta.bitrate = UInt32(rate / 1000.0) }
+        if let format, let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee {
+            meta.isAppleLossless = asbd.mFormatID == kAudioFormatAppleLossless
+            if asbd.mSampleRate > 0 && asbd.mSampleRate < 1e7 { meta.sampleRate = UInt32(asbd.mSampleRate) }
         }
 
         // Derive bitrate if the container didn't report one.
@@ -84,39 +124,41 @@ public struct AudioMetadata: Sendable {
     }
 
     /// Genre / track number / year live under format-specific identifiers.
-    private static func extractExtras(from items: [AVMetadataItem], into meta: inout AudioMetadata) async {
-        for item in items {
+    private static func extractExtras(from tags: [Tag], into meta: inout AudioMetadata) {
+        for tag in tags {
+            let item = tag.item
             guard let id = item.identifier else { continue }
             // AVFoundation exposes these FLAC Vorbis comments without iTunes/ID3 keys.
             if id.rawValue.hasPrefix("vorb/"), let key = item.key as? String {
                 let name = key.uppercased().filter { $0 != " " && $0 != "_" }
                 switch name {
                 case "ALBUMARTIST":
-                    if meta.albumArtist.isEmpty, let v = try? await item.load(.stringValue) { meta.albumArtist = v }
+                    if meta.albumArtist.isEmpty, let v = tag.text { meta.albumArtist = v }
                 case "GENRE":
-                    if meta.genre.isEmpty, let v = try? await item.load(.stringValue) { meta.genre = v }
+                    if meta.genre.isEmpty, let v = tag.text { meta.genre = v }
                 case "DATE", "YEAR":
-                    if meta.year == 0, let v = try? await item.load(.stringValue) { meta.year = UInt32(v.prefix(4)) ?? 0 }
+                    if meta.year == 0, let v = tag.text { meta.year = UInt32(v.prefix(4)) ?? 0 }
                 case "TRACK", "TRACKNUMBER":
-                    if let (number, total) = try? await parseTrack(item) {
-                        meta.trackNumber = number
-                        if meta.trackTotal == 0 { meta.trackTotal = total }
-                    }
+                    let (number, total) = parseTrack(tag)
+                    meta.trackNumber = number
+                    if meta.trackTotal == 0 { meta.trackTotal = total }
                 case "TRACKTOTAL", "TOTALTRACKS":
-                    if let v = try? await item.load(.stringValue), let total = UInt32(v), total > 0 { meta.trackTotal = total }
+                    if let v = tag.text, let total = UInt32(v), total > 0 { meta.trackTotal = total }
                 default: break
                 }
                 continue
             }
             switch id {
             case .iTunesMetadataAlbumArtist, .id3MetadataBand:
-                if let v = try? await item.load(.stringValue), !v.isEmpty { meta.albumArtist = v }
+                if let v = tag.text, !v.isEmpty { meta.albumArtist = v }
             case .id3MetadataContentType, .iTunesMetadataUserGenre, .iTunesMetadataPredefinedGenre:
-                if meta.genre.isEmpty, let v = try? await item.load(.stringValue), !v.isEmpty { meta.genre = v }
+                if meta.genre.isEmpty, let v = tag.text, !v.isEmpty { meta.genre = v }
             case .id3MetadataTrackNumber, .iTunesMetadataTrackNumber:
-                if let parsed = try? await parseTrack(item) { meta.trackNumber = parsed.0; if parsed.1 > 0 { meta.trackTotal = parsed.1 } }
+                let (number, total) = parseTrack(tag)
+                meta.trackNumber = number
+                if total > 0 { meta.trackTotal = total }
             case .id3MetadataYear, .id3MetadataRecordingTime, .iTunesMetadataReleaseDate:
-                if meta.year == 0, let v = try? await item.load(.stringValue) {
+                if meta.year == 0, let v = tag.text {
                     meta.year = UInt32(v.prefix(4)) ?? 0
                 }
             default: break
@@ -124,20 +166,20 @@ public struct AudioMetadata: Sendable {
         }
     }
 
-    private static func parseTrack(_ item: AVMetadataItem) async throws -> (UInt32, UInt32) {
-        if item.identifier == .iTunesMetadataTrackNumber, let data = try? await item.load(.dataValue), data.count >= 4 {
+    private static func parseTrack(_ tag: Tag) -> (UInt32, UInt32) {
+        if tag.item.identifier == .iTunesMetadataTrackNumber, let data = tag.data, data.count >= 4 {
             // iTunes "trkn" atom: bytes 2-3 = track, 4-5 = total (big-endian)
             let track = (UInt32(data[2]) << 8) | UInt32(data[3])
             let total = data.count >= 6 ? (UInt32(data[4]) << 8) | UInt32(data[5]) : 0
             if track > 0 { return (track, total) }
         }
-        if let s = try? await item.load(.stringValue) {
+        if let s = tag.text {
             let parts = s.split(separator: "/")
             let track = UInt32(parts.first ?? "") ?? 0
             let total = parts.count > 1 ? (UInt32(parts[1]) ?? 0) : 0
             return (track, total)
         }
-        if let n = try? await item.load(.numberValue) { return (n.uint32Value, 0) }
+        if let n = tag.number { return (n.uint32Value, 0) }
         return (0, 0)
     }
 }

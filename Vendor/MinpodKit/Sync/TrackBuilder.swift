@@ -70,13 +70,18 @@ enum TrackBuilder {
     }
 
     /// Build a new track entry by templating an existing mhit.
-    static func makeTrack(template: Chunk, id: UInt32, dbid: UInt64,
+    static func makeTrack(headerSize: Int, id: UInt32, dbid: UInt64,
                           meta: AudioMetadata, ipodPath: String,
                           artworkSize: UInt32? = nil) -> Chunk {
-        let mhit = record("mhit", size: template.header.count)
+        // Chunk's bounded setters skip fields from later revisions, e.g.
+        // sample count on a 156-byte record and gapless flags on a 244-byte one.
+        let mhit = record("mhit", size: headerSize)
         mhit.trailing = []
-        mhit.setU16(at: 0x7E, 0xFFFF)
-        mhit.setU16(at: 0x90, 12)
+        // Codec hints from older iTunes catalogs (libgpod itdb_track.c).
+        let pcm = ["aif", "aiff", "wav"].contains(meta.fileExtension)
+        let aac = !meta.isAppleLossless && ["m4a", "aac"].contains(meta.fileExtension)
+        mhit.setU16(at: 0x7E, pcm ? 0 : 0xFFFF)
+        mhit.setU16(at: 0x90, pcm ? 0 : (aac ? 0x33 : 0x0C))
         mhit.setU8(at: 0xB2, 1)
         for i in 0..<6 { mhit.setU8(at: 0x134 + i, 0x80) }
         mhit.setU32(at: 0x168, 1)
@@ -126,7 +131,6 @@ enum TrackBuilder {
         mhit.setU32(at: MHIT.bookmarkTime, 0)
         if let artSize = artworkSize {
             mhit.setU16(at: MHIT.artworkCount, 1)      // 1 artwork
-            mhit.setU16(at: 0x7E, 0xFFFF)              // matches iTunes "has art"
             mhit.setU32(at: MHIT.artworkSize, artSize) // original cover byte size
             mhit.setU8(at: MHIT.hasArtwork, 1)
             // mhii_link is set after the ArtworkDB assigns the image_id.
