@@ -26,11 +26,16 @@ enum {
 typedef struct {
     uint32_t ids[MAX_THUMBS];
     size_t count;
+    bool catalog;
 } Request;
 
 // Only canonical, nonzero decimal IDs. Reject signs, padding and repeated IDs.
 static bool parseRequest(int argc, char **argv, Request *request) {
     if (argc == 1) return true;
+    if (argc == 2 && !strcmp(argv[1], "catalog")) {
+        request->catalog = true;
+        return true;
+    }
     if (argc < 3 || argc > 2 + MAX_THUMBS || strcmp(argv[1], "thumbs")) return false;
     for (int i = 2; i < argc; ++i) {
         const char *p = argv[i];
@@ -56,6 +61,7 @@ static int (*AMDeviceConnect)(void *);
 static int (*AMDeviceIsPaired)(void *);
 static int (*AMDeviceValidatePairing)(void *);
 static int (*AMDeviceStartSession)(void *);
+static CFTypeRef (*AMDeviceCopyValue)(void *, CFStringRef, CFStringRef);
 static int (*AMDeviceStopSession)(void *);
 static int (*AMDeviceDisconnect)(void *);
 static int (*AMDeviceStartService)(void *, CFStringRef, int *, void *);
@@ -80,6 +86,8 @@ static bool loadFramework(void) {
     LOAD(AMDeviceIsPaired);
     LOAD(AMDeviceValidatePairing);
     LOAD(AMDeviceStartSession);
+    // ProductType is optional. Older MobileDevice builds can still read music.
+    AMDeviceCopyValue = dlsym(module, "AMDeviceCopyValue");
     LOAD(AMDeviceStopSession);
     LOAD(AMDeviceDisconnect);
     LOAD(AMDeviceStartService);
@@ -143,7 +151,24 @@ static int readFile(void *afc, const char *path, unsigned char *data, size_t siz
     return OK;
 }
 
-static int readIndex(void *afc, unsigned char **output, size_t *length) {
+// Only these three ProductTypes share USB product 0x12AA. Nothing else from
+// the device is returned in the header, even if the property is malformed.
+static unsigned char touchGeneration(void *device) {
+    if (!AMDeviceCopyValue) return 0;
+    CFTypeRef type = AMDeviceCopyValue(device, NULL, CFSTR("ProductType"));
+    if (!type) return 0;
+    unsigned char generation = 0;
+    if (CFGetTypeID(type) == CFStringGetTypeID()) {
+        if (CFEqual(type, CFSTR("iPod5,1"))) generation = 5;
+        else if (CFEqual(type, CFSTR("iPod7,1"))) generation = 6;
+        else if (CFEqual(type, CFSTR("iPod9,1"))) generation = 7;
+    }
+    CFRelease(type);
+    return generation;
+}
+
+static int readIndex(void *afc, unsigned char **output, size_t *length,
+                     const unsigned char *header, size_t prefix) {
     const char *path = "/iTunes_Control/iTunes/iTunesCDB";
     size_t size = 0;
     int status = fileSize(afc, path, &size);
@@ -152,16 +177,17 @@ static int readIndex(void *afc, unsigned char **output, size_t *length) {
         status = fileSize(afc, path, &size);
     }
     if (status) return status;
-    unsigned char *data = malloc(size);
+    unsigned char *data = malloc(size + prefix);
     if (!data) return READ_FAILED;
-    status = readFile(afc, path, data, size);
-    if (!status && memcmp(data, "mhbd", 4)) status = INVALID_DATABASE;
+    if (prefix) memcpy(data, header, prefix);
+    status = readFile(afc, path, data + prefix, size);
+    if (!status && memcmp(data + prefix, "mhbd", 4)) status = INVALID_DATABASE;
     if (status) {
         free(data);
         return status;
     }
     *output = data;
-    *length = size;
+    *length = size + prefix;
     return OK;
 }
 
@@ -211,13 +237,21 @@ static int readTouch(void *device, const Request *request, unsigned char **outpu
     if (AMDeviceIsPaired(device) != 1 || AMDeviceValidatePairing(device)) goto disconnect;
     status = SESSION_FAILED;
     if (AMDeviceStartSession(device)) goto disconnect;
+    const unsigned char *header = NULL;
+    size_t prefix = 0;
+    unsigned char model[] = {'P','D','T','1',0};
+    if (request->catalog) {
+        model[4] = touchGeneration(device);
+        header = model;
+        prefix = sizeof(model);
+    }
     status = AFC_FAILED;
     int socket = -1;
     void *afc = NULL;
     if (!AMDeviceStartService(device, CFSTR("com.apple.afc"), &socket, NULL) && socket >= 0 &&
         !AFCConnectionOpen(socket, 0, &afc) && afc) {
         status = request->count ? readThumbnails(afc, request, output, length)
-                                : readIndex(afc, output, length);
+                                : readIndex(afc, output, length, header, prefix);
         AFCConnectionClose(afc);
     } else if (socket >= 0) {
         close(socket);
@@ -250,17 +284,21 @@ int main(int argc, char **argv) {
         CFArrayRef devices = AMDCreateDeviceList();
         if (!devices) continue;
         void *touch = NULL;
+        unsigned product = 0;
         for (CFIndex i = 0; i < CFArrayGetCount(devices); ++i) {
             void *candidate = (void *)CFArrayGetValueAtIndex(devices, i);
-            if (!candidate || AMDeviceGetInterfaceType(candidate) != USB_INTERFACE ||
-                !isTouch(AMDeviceUSBProductID(candidate))) continue;
+            if (!candidate || AMDeviceGetInterfaceType(candidate) != USB_INTERFACE) continue;
+            unsigned pid = AMDeviceUSBProductID(candidate);
+            if (!isTouch(pid)) continue;
             if (touch) {
                 CFRelease(devices);
                 return MANY_TOUCHES;
             }
             touch = candidate;
+            product = pid;
         }
-        if (touch) status = readTouch(touch, &request, &data, &length);
+        if (touch && (!request.catalog || product == 0x12AA))
+            status = readTouch(touch, &request, &data, &length);
         CFRelease(devices);
         if (touch) break;
     }
