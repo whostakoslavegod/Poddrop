@@ -1,6 +1,30 @@
 import Foundation
+#if !PODDROP_LEGACY
 import CryptoKit
+#endif
 import MinpodKit
+
+#if !PODDROP_LEGACY
+// The Mojave build supplies the same throwing operations in Legacy/Compatibility.swift.
+extension FileHandle {
+    func pdRead(upToCount count: Int) throws -> Data? { try read(upToCount: count) }
+    func pdWrite(contentsOf data: Data) throws { try write(contentsOf: data) }
+    func pdOffset() throws -> UInt64 { try offset() }
+    func pdSeek(toOffset offset: UInt64) throws { try seek(toOffset: offset) }
+    func pdSeekToEnd() throws -> UInt64 { try seekToEnd() }
+    func pdTruncate(atOffset offset: UInt64) throws { try truncate(atOffset: offset) }
+    func pdSynchronize() throws { try synchronize() }
+    func pdClose() throws { try close() }
+}
+#endif
+
+func checkPodCancellation() throws {
+    #if PODDROP_LEGACY
+    try LegacyCancellation.check()
+    #else
+    try Task.checkCancellation()
+    #endif
+}
 
 struct PodError: LocalizedError {
     let message: String
@@ -29,7 +53,7 @@ struct Library {
     let fingerprint: String
     let songs: [Track]
     let folders: Folders
-    let readOnly: String?
+    var readOnly: String?
     let undo: URL?
     let capacity: Int64
     let free: Int64
@@ -53,6 +77,14 @@ struct Receipt: Codable {
     let added: [FileRecord]
     var artwork: ArtworkReceipt?
     var irreversible: Bool?
+    var related: RelatedReceipt?
+}
+
+/// Extra files consumed by the device firmware, installed under the catalog lock.
+struct CompanionWrite {
+    let space: Int64
+    let install: () throws -> Void
+    let restore: () throws -> Void
 }
 
 struct Report {
@@ -63,6 +95,7 @@ struct Report {
 struct PodStore {
     let device: IPodDevice
     let home: URL
+    let deviceBody: PlayerLook.Body
     let fm = FileManager.default
     static let audioTypes: Set<String> = ["mp3","m4a","aac","wav","aif","aiff","alac"]
     static var appHome: URL {
@@ -71,12 +104,22 @@ struct PodStore {
 
     init(_ device: IPodDevice, storage: URL = PodStore.appHome) {
         self.device = device
+        deviceBody = .diskModel(device,usb:PlayerUSB.productID(for:device.mountPoint))
         let key = Self.digest(Data((device.firewireGUID ?? device.id).utf8))
         home = storage.appendingPathComponent(String(key.prefix(20)))
     }
     var backups: URL { home.appendingPathComponent("Backups") }
     var folderMap: URL { home.appendingPathComponent("Folders.json") }
-    var dbFile: URL { device.iTunesDBURL }
+    var dbFile: URL {
+        if isCDB { return cdbURL }
+        return device.iTunesDBURL
+    }
+
+    func catalogID(_ data:Data) -> String {
+        let hash = Self.digest(data)
+        if isCDB { return Self.digest(Data(("iTunesCDB/" + hash).utf8)) }
+        return hash
+    }
 
     static func digest(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -96,9 +139,9 @@ struct PodStore {
     func fileDigest(_ url: URL) throws -> String {
         try size(url)
         let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
+        defer { try? handle.pdClose() }
         var hash = SHA256()
-        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty { hash.update(data: chunk) }
+        while let chunk = try handle.pdRead(upToCount: 1 << 20), !chunk.isEmpty { hash.update(data: chunk) }
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
@@ -132,33 +175,22 @@ struct PodStore {
         guard fm.fileExists(atPath: dbFile.path) else {
             throw PodError(tr("На диске нет iPod_Control/iTunes/iTunesDB. Выберите сам диск iPod с уже созданной медиатекой.", "No iPod_Control/iTunes/iTunesDB found. Select an iPod drive with an existing library."))
         }
-        guard try (108...536_870_912).contains(size(dbFile)) else { throw PodError.invalid }
+        let limit: Int64 = isCDB ? 64 * 1024 * 1024 : 536_870_912
+        guard try (104...limit).contains(size(dbFile)) else { throw PodError.invalid }
         return try Data(contentsOf: dbFile)
     }
 
     func parse(_ data: Data) throws -> ITunesDB {
-        guard data.starts(with: "mhbd".utf8), let db = try? ITunesDB.parse(data),
-              db.root.header.count >= 108, db.roundTripsExactly(), let list = db.trackListHeader,
-              list.children.allSatisfy({ $0.magic == "mhit" && $0.header.count >= 156 }) else { throw PodError.invalid }
-        return db
+        return try parseDeviceCatalog(data)
     }
 
     func verify(_ db: ITunesDB) throws {
-        guard db.root.u16(at: 0x30) == 1 else {
-            throw PodError(tr("Доступен просмотр. Запись поддерживается для базы iPod Classic с подписью hash58.", "Read only. Editing requires an iPod Classic library with a hash58 signature."))
-        }
-        guard let guid = device.firewireGUID, Hash58.guidBytes(guid) != nil else {
-            throw PodError(tr("Не удалось прочитать идентификатор iPod. Подключите плеер напрямую по USB и обновите список.", "Couldn’t read the iPod ID. Connect it directly via USB and refresh."))
-        }
-        var signed = db.sourceBytes
-        try Hash58.writeHash(into: &signed, firewireGUID: guid)
-        guard signed == db.sourceBytes else {
-            throw PodError(tr("Подпись базы не совпала с идентификатором iPod. Для защиты музыки доступен только просмотр.", "The library signature doesn’t match the iPod ID. Your music is read only."))
-        }
+        _ = try checksum(db)
+        let minimum = minimumRecord(db)
         let tracks = db.trackChunks
         let ids = Set(tracks.map { $0.u32(at: 16) })
         guard ids.count == tracks.count, !ids.contains(0), !db.masterPlaylists.isEmpty,
-              tracks.allSatisfy({ $0.header.count >= 0x104 }),
+              tracks.allSatisfy({ $0.header.count >= minimum }),
               db.masterPlaylists.allSatisfy({ playlist in
                   let members = playlist.children.filter { $0.magic == "mhip" }
                   return members.count == tracks.count && members.count == Int(playlist.u32(at: 16)) &&
@@ -170,7 +202,7 @@ struct PodStore {
     func editable(_ library: Library) throws -> ITunesDB {
         if let message = library.readOnly { throw PodError(message) }
         let bytes = try currentBytes()
-        guard library.device == device, Self.digest(bytes) == library.fingerprint else { throw PodError.changed }
+        guard library.device == device, catalogID(bytes) == library.fingerprint else { throw PodError.changed }
         let db = try parse(bytes)
         try verify(db)
         try checkSidecars(db)
@@ -179,7 +211,7 @@ struct PodStore {
 
     func load() throws -> Library {
         let data = try currentBytes()
-        let fingerprint = Self.digest(data)
+        let fingerprint = catalogID(data)
         let db = try parse(data)
         var problem: String?
         do {
@@ -240,31 +272,38 @@ struct PodStore {
             try db.updateBrowseLists()
             try db.preserveBrowseOrder(previous: original)
         }
-        let artwork = try stageArtwork(covers, db: db, backup: folder)
-        var bytes = db.serialize()
-        try ChecksumScheme.hash58.apply(to: &bytes, firewireGUID: device.firewireGUID)
-        let output = Data(bytes)
+        let companions: CompanionWrite?
+        try verify(original)
+        let deleted = removed.isEmpty && db.trackChunks.count >= original.trackChunks.count ? Set<UInt64>() :
+            Set(original.tracks.map(\.dbid)).subtracting(db.tracks.map(\.dbid))
+        let artwork = try stageArtwork(covers, db: db, backup: folder, removed: deleted)
+        let output = try deviceOutput(db,original:original)
         let check = try parse(output)
         try verify(check)
         guard db.tracks == check.tracks else { throw PodError.invalid }
-        let receipt = Receipt(before: Self.digest(Data(db.sourceBytes)), after: Self.digest(output),
+        var receipt = Receipt(before: catalogID(Data(db.sourceBytes)), after: catalogID(output),
                               countsBefore: counts.map(Self.digest), countsAfter: newCounts.map(Self.digest),
                               removed: removed, added: added, artwork: artwork?.receipt, irreversible: !undoable)
         guard receipt.before != receipt.after else { throw PodError(tr("В медиатеке нет изменений для записи.", "There are no library changes to save.")) }
+        (receipt.related,companions) = try prepareRelated(original:original,edited:check,folder:folder)
         try JSONEncoder().encode(receipt).write(to: folder.appendingPathComponent("receipt.json"), options: .atomic)
         try Data((undoable ? folder.lastPathComponent : "no-undo").utf8).write(to: backups.appendingPathComponent(receipt.after), options: .atomic)
-        try replaceDatabase(expected: receipt.before, newData: output, oldCounts: counts, newCounts: newCounts, artwork: artwork)
+        try replaceDatabase(expected: receipt.before, newData: output, oldCounts: counts, newCounts: newCounts, artwork: artwork, companions:companions)
         return clean(removed, after: receipt.after)
     }
 
-    func replaceDatabase(expected: String, newData: Data, oldCounts: Data?, newCounts: Data?, artwork: ArtworkWrite? = nil) throws {
-        try reserve(Int64(newData.count + (newCounts?.count ?? 0)) + (artwork?.space ?? 0), on: device.mountPoint)
+    func replaceDatabase(expected: String, newData: Data, oldCounts: Data?, newCounts: Data?, artwork: ArtworkWrite? = nil, companions: CompanionWrite? = nil) throws {
+        let extraSpace = (companions?.space ?? 0) + (artwork?.space ?? 0)
+        try reserve(Int64(newData.count + (newCounts?.count ?? 0)) + extraSpace, on: device.mountPoint)
         let handle = try FileHandle(forReadingFrom: dbFile)
-        defer { try? handle.close() }
+        defer { try? handle.pdClose() }
         guard flock(handle.fileDescriptor, LOCK_EX | LOCK_NB) == 0 else { throw PodError(tr("База занята. Завершите синхронизацию в других программах.", "Library in use. Wait for other apps to finish syncing.")) }
-        guard try Self.digest(currentBytes()) == expected else { throw PodError.changed }
+        guard try catalogID(currentBytes()) == expected else { throw PodError.changed }
         guard try readCounts() == oldCounts else { throw PlayCounts.conflict }
+        try checkSidecars(parse(currentBytes()))
+        guard try requiresCompanions() == (companions != nil) else { throw PodError.changed }
         var hasArtwork = false
+        var installingRelated = false
         do {
             if let artwork {
                 try installArtwork(artwork)
@@ -275,13 +314,21 @@ struct PodStore {
                 try newCounts.write(to: countsFile, options: .atomic)
                 guard try readCounts() == newCounts else { throw PlayCounts.conflict }
             }
-            guard try Self.digest(currentBytes()) == expected else { throw PodError.changed }
+            guard try catalogID(currentBytes()) == expected else { throw PodError.changed }
+            if let companions {
+                installingRelated = true
+                try companions.install()
+                guard try catalogID(currentBytes()) == expected else { throw PodError.changed }
+            }
             try newData.write(to: dbFile, options: .atomic)
         } catch {
-            if hasArtwork, let artwork, let bytes = try? currentBytes(), Self.digest(bytes) == expected {
+            if installingRelated, let bytes = try? currentBytes(), catalogID(bytes) == expected {
+                try companions?.restore()
+            }
+            if hasArtwork, let artwork, let bytes = try? currentBytes(), catalogID(bytes) == expected {
                 try restoreArtwork(artwork.receipt, prior: artwork.previous)
             }
-            if let oldCounts, oldCounts != newCounts, let current = try? currentBytes(), Self.digest(current) == expected,
+            if let oldCounts, oldCounts != newCounts, let current = try? currentBytes(), catalogID(current) == expected,
                (try? readCounts()) == newCounts {
                 try oldCounts.write(to: countsFile, options: .atomic)
             }
@@ -299,8 +346,11 @@ struct PodStore {
                   let length = attrs[.size] as? NSNumber else { return nil }
             return "\(inode)-\(length)-\(date.timeIntervalSince1970)"
         }
-        guard let initial = stamp(), let bytes = try? currentBytes(), Self.digest(bytes) == fingerprint, let db = try? parse(bytes) else {
+        guard let initial = stamp(), let bytes = try? currentBytes(), catalogID(bytes) == fingerprint, let db = try? parse(bytes) else {
             return [tr("База изменилась. Файлы оставлены на диске.", "The library changed. Files were left on the drive.")]
+        }
+        if deviceBody.sqliteCatalog || deviceBody.shadowCatalog {
+            do { try checkSidecars(db) } catch { return [error.localizedDescription] }
         }
         let inUse = Set(db.tracks.map { Self.canonical($0.ipodPath) })
         var issues = [String]()
@@ -335,14 +385,17 @@ struct PodStore {
         var files: [FileRecord] = []
         for (i, url) in inputs.enumerated() {
             let action = keepAudio ? tr("Сохраняю копию на Mac", "Backing up to Mac") : tr("Проверяю файлы на iPod", "Checking files on iPod")
-            progress(tr("\(action) · \(i+1) из \(inputs.count)", "\(action) · \(i+1) of \(inputs.count)"))
+            progress(tr("\(action) (\(i+1) из \(inputs.count))", "\(action) (\(i+1) of \(inputs.count))"))
             let hash = keepAudio ? try copyVerified(url, to: folder.appendingPathComponent("\(i).\(url.pathExtension)")) : try fileDigest(url)
             files.append(FileRecord(path: paths[i], hash: hash))
         }
         progress(tr("Обновляю медиатеку iPod…", "Updating the iPod library…"))
         db.removeMusic(ids: ids)
         let issues = try commit(db, to: folder, removed: files, undoable: keepAudio)
-        return Report(text: tr("Убрано с iPod · \(songCount(ids.count))", "Removed \(songCount(ids.count)) from iPod") + (keepAudio ? "" : tr(" · без копии", " · no backup")), details: issues)
+        let count = songCount(ids.count)
+        let removed = russianForm(ids.count, "удалён", "удалено")
+        let message = tr("С iPod \(removed) \(count)", "Removed \(count) from iPod")
+        return Report(text: message + (keepAudio ? "" : tr(" без резервной копии", " without a backup")), details: issues)
     }
 
     func undo(_ library: Library, progress: ProgressText) throws -> Report {
@@ -361,9 +414,10 @@ struct PodStore {
             try verifyArtwork(art, prior: priorArt)
         }
         let bytes = try Data(contentsOf: folder.appendingPathComponent("iTunesDB"))
-        guard receipt.after == library.fingerprint, Self.digest(bytes) == receipt.before else { throw PodError.changed }
+        guard receipt.after == library.fingerprint, catalogID(bytes) == receipt.before else { throw PodError.changed }
         let prior = try parse(bytes)
         try verify(prior)
+        let companions = try undoRelated(receipt.related,folder:folder,prior:prior)
         let oldPaths = Set(prior.tracks.map { Self.canonical($0.ipodPath) })
         let newPaths = Set(current.tracks.map { Self.canonical($0.ipodPath) })
         guard Set(receipt.removed.map { Self.canonical($0.path) }) == oldPaths.subtracting(newPaths),
@@ -376,7 +430,7 @@ struct PodStore {
         var restore = [(source: URL, target: URL, hash: String)]()
         var needed = Int64(bytes.count)
         for (i, record) in receipt.removed.enumerated() {
-            progress(tr("Проверяю копии · \(i+1) из \(receipt.removed.count)", "Checking backups · \(i+1) of \(receipt.removed.count)"))
+            progress(tr("Проверяю копии (\(i+1) из \(receipt.removed.count))", "Checking backups (\(i+1) of \(receipt.removed.count))"))
             let url = try songURL(record.path)
             let source = folder.appendingPathComponent("\(i).\(url.pathExtension)")
             guard try fileDigest(source) == record.hash else { throw PodError.file }
@@ -389,11 +443,11 @@ struct PodStore {
         }
         try reserve(needed, on: device.mountPoint)
         for (i, item) in restore.enumerated() {
-            progress(tr("Возвращаю музыку · \(i+1) из \(restore.count)", "Restoring music · \(i+1) of \(restore.count)"))
+            progress(tr("Восстанавливаю музыку (\(i+1) из \(restore.count))", "Restoring music (\(i+1) of \(restore.count))"))
             try fm.copyItem(at: item.source, to: item.target)
             guard try fileDigest(item.target) == item.hash else { throw PodError.file }
         }
-        try replaceDatabase(expected: receipt.after, newData: bytes, oldCounts: counts, newCounts: previous)
+        try replaceDatabase(expected: receipt.after, newData: bytes, oldCounts: counts, newCounts: previous, companions:companions)
         var issues = clean(receipt.added, after: receipt.before)
         if let art = receipt.artwork {
             do { try restoreArtwork(art, prior: priorArt) }
@@ -403,8 +457,20 @@ struct PodStore {
     }
 }
 
+func russianForm(_ count: Int, _ one: String, _ few: String, _ many: String? = nil) -> String {
+    if !(11...14).contains(count % 100) {
+        if count % 10 == 1 { return one }
+        if (2...4).contains(count % 10) { return few }
+    }
+    return many ?? few
+}
+
+func albumCount(_ count: Int) -> String {
+    let noun = tr(russianForm(count, "альбом", "альбома", "альбомов"), count == 1 ? "album" : "albums")
+    return "\(count) \(noun)"
+}
+
 func songCount(_ count: Int) -> String {
-    if !AppLanguage.current.russian { return count == 1 ? "1 song" : "\(count) songs" }
-    let ending = (11...14).contains(count % 100) ? "треков" : [1:"трек",2:"трека",3:"трека",4:"трека"][count % 10] ?? "треков"
-    return "\(count) \(ending)"
+    let noun = tr(russianForm(count, "трек", "трека", "треков"), count == 1 ? "song" : "songs")
+    return "\(count) \(noun)"
 }

@@ -19,7 +19,7 @@ func volume(_ bytes: Int64) -> String {
 private let accent = Color(nsColor: .systemBlue)
 private let sheetColor = Color(nsColor: .textBackgroundColor)
 
-private struct IconAction: View {
+struct IconAction: View {
     let symbol: String
     let label: String
     var destructive = false
@@ -56,6 +56,8 @@ struct ContentView: View {
         ZStack {
             if let library = model.library {
                 BrowserView(model: model, library: library)
+            } else if model.section == .lastFM {
+                LastFMPanel(model: model)
             } else {
                 Welcome(model: model)
             }
@@ -77,6 +79,11 @@ struct ContentView: View {
         .alert("Poddrop", isPresented: Binding(get: { model.warning != nil }, set: { if !$0 { model.warning = nil } })) {
             Button(tr("Закрыть", "Close")) { model.warning = nil }
         } message: { Text(model.warning ?? "") }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            // Browser approval can finish after the user has switched sidebar sections.
+            let fm = model.lastFM
+            if fm.authorizing && !fm.working && fm.problem.isEmpty { Task { await fm.complete() } }
+        }
         .sheet(isPresented: $model.showInfo) { HelpView() }
         .sheet(isPresented: $model.showSettings) { PodSettings(model: model) }
         .sheet(item: $model.layoutProposal) { plan in
@@ -106,14 +113,12 @@ private struct Welcome: View {
     private var connectionTip: String {
         if model.showingTouch {
             if let message = model.touchNotice { return message }
-            if model.busy != nil { return tr("Плеер подключён по USB. Загружаю список музыки для просмотра.", "Connected via USB. Loading the music library…") }
-            return tr("Плеер подключён по USB. В Poddrop можно просмотреть музыку, а в Finder настроить синхронизацию.", "Browse your music in Poddrop. To set up syncing, select your iPod touch in Finder.")
+            return tr("Здесь можно просматривать музыку. Для синхронизации откройте Finder.", "Browse music here or sync in Finder.")
         }
         if model.welcomeLook != nil {
-            return model.busy != nil ? tr("Плеер найден. Дождитесь загрузки списка музыки.", "iPod detected. Loading the music library…") :
-                tr("Плеер найден, но медиатеку открыть не удалось. Выберите диск с доступной базой iTunesDB.", "Poddrop found your iPod but couldn’t open its library. Select a disk with a readable iTunesDB file.")
+            return tr("Не удалось открыть медиатеку. Выберите диск iPod.", "Couldn’t open the library. Select your iPod disk.")
         }
-        return tr("Подключите iPod по USB. Для просмотра музыки на iPod touch разблокируйте плеер и подтвердите доверие к Mac.", "Connect your iPod via USB. To browse music on an iPod touch, unlock it and tap Trust if prompted.")
+        return tr("Подключите iPod по USB или перетащите его диск из Finder.", "Connect your iPod via USB or drag its disk here from Finder.")
     }
 
     var body: some View {
@@ -151,15 +156,17 @@ private struct Welcome: View {
                             Image(systemName: "cable.connector")
                             Text(tr("Подключён по USB", "Connected via USB"))
                             if model.touches.count == 1, let pid = model.touches.first?.product, let detail = TouchMedia.detail(pid) {
-                                Text("· \(detail)")
+                                Text("(\(detail))")
                             }
                         }.font(.callout.weight(.medium)).foregroundStyle(accent).padding(.top, 8)
                     }
-                    Text(connectionTip)
-                        .font(.system(size: 15)).foregroundStyle(.secondary).lineSpacing(4)
-                        .fixedSize(horizontal: false, vertical: true).padding(.top, 10).padding(.bottom, 25)
+                    if model.busy == nil {
+                        Text(connectionTip)
+                            .font(.system(size: 15)).foregroundStyle(.secondary).lineSpacing(4)
+                            .fixedSize(horizontal: false, vertical: true).padding(.top, 10).padding(.bottom, 25)
+                    }
                     if let busy = model.busy {
-                        HStack { ProgressView().controlSize(.small); Text(busy) }
+                        HStack { ProgressView().controlSize(.small); Text(busy) }.padding(.top, 16)
                     } else if model.showingTouch {
                         HStack(spacing: 13) {
                             Button { model.openTouch() } label: {
@@ -186,13 +193,6 @@ private struct Welcome: View {
                     }.padding(3).podGlass(18.5)
                 }.padding(.top, 14).padding(.trailing, 17)
                 Spacer()
-                if model.showingTouch {
-                    Label(tr("Для синхронизации выберите iPod touch в боковом меню Finder", "To sync, select your iPod touch in the Finder sidebar"), systemImage: "sidebar.left")
-                        .foregroundStyle(.secondary).padding(.bottom, 25)
-                } else {
-                    Label(tr("Можно перетащить диск iPod из Finder в это окно", "You can also drag your iPod disk here from Finder"), systemImage: "arrow.down.to.line")
-                        .foregroundStyle(.secondary).padding(.bottom, 25)
-                }
             }
         }.ignoresSafeArea()
     }
@@ -371,7 +371,7 @@ private struct BrowserView: View {
 
     private var browserPanel: some View {
         VStack(spacing: 0) {
-            if !model.showArtwork { toolbar }
+            if model.section == .music { toolbar }
             if library.isTouch {
                 Label(tr("Только просмотр. Для синхронизации выберите iPod touch в Finder.", "Read-only. To sync, select your iPod touch in Finder."), systemImage: "lock")
                     .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
@@ -385,18 +385,16 @@ private struct BrowserView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 22).padding(.vertical, 6)
             }
-            if model.showArtwork {
+            if model.section == .artwork {
                 ArtworkPanel(model: model)
             } else {
                 location
                 Divider().padding(.horizontal, 22)
                 contents
             }
-            if model.busy != nil || !selection.empty || model.report != nil || model.canUndo {
+            if model.busy != nil || !selection.empty || model.report != nil || model.canUndo || needsWarning {
                 status.frame(minHeight: 44).padding(.horizontal, 16)
                     .podGlass(22).padding(.horizontal, 15).padding(.vertical, 10)
-            } else {
-                status.frame(height: 44).padding(.horizontal, 23)
             }
         }
     }
@@ -406,32 +404,37 @@ private struct BrowserView: View {
         let mode: Mode
         let query: String
         let options: ListOptions
-        let artwork: Bool
+        let section: PodModel.Section
         let fingerprint, device: String
     }
 
     var body: some View {
         let context = ListContext(trail: model.trail, mode: model.mode, query: model.query,
-                                  options: model.navigation.options, artwork: model.showArtwork,
+                                  options: model.navigation.options, section: model.section,
                                   fingerprint: library.fingerprint, device: library.device.id)
         HStack(spacing: 0) {
             sidebar.frame(width: 212)
                 .podGlass(21, sidebar: true)
                 // The hidden title bar still draws the three standard window buttons.
                 .padding(.top, 32).padding(.leading, 10).padding(.bottom, 10)
-            browserPanel
+            if model.section == .lastFM {
+                LastFMPanel(model: model)
+            } else {
+                browserPanel
+            }
         }
         .background { browserBackground }
         .ignoresSafeArea()
         .onChange(of: context) { selection = RowSelection() }
+        .onChange(of: model.section) { searching = false; editingSize = false }
         .alert(item: $model.confirmation) { request in
             let count = request.folders
             let unit = model.mode == .artists && model.trail.isEmpty
                 ? tr("Артистов", count == 1 ? "artist" : "artists")
                 : model.mode == .folders ? tr("Папок", count == 1 ? "folder" : "folders")
                                          : tr("Альбомов", count == 1 ? "album" : "albums")
-            let group = count > 0 ? tr("\(unit) – \(count) · ", "\(count) \(unit) · ") : ""
-            let summary = "\(group)\(songCount(request.ids.count)) · \(volume(request.total))"
+            let group = count > 0 ? tr("\(unit) – \(count)\n", "\(count) \(unit)\n") : ""
+            let summary = "\(group)\(songCount(request.ids.count)) (\(volume(request.total)))"
             let note = model.saveAudio
                 ? tr("Копия останется на Mac. Удаление можно отменить через ⌘Z.", "Poddrop will keep a copy on your Mac. Press ⌘Z to undo the deletion.")
                 : tr("Копия музыки на Mac не сохранится. Отменить удаление будет невозможно.", "Poddrop won’t save a copy on your Mac. You can’t undo this deletion.")
@@ -445,15 +448,44 @@ private struct BrowserView: View {
         }
     }
 
-    var sidebar: some View {
+    private var sidebar: some View {
+        VStack(spacing: 0) {
+            ViewThatFits(in: .vertical) {
+                sidebarContent
+                ScrollView { sidebarContent }
+            }.frame(maxHeight: .infinity, alignment: .top)
+            sidebarActions
+        }
+    }
+
+    private func sidebarLink(_ title: String, icon: LibraryIcon.Kind, active: Bool = false,
+                             count: Int? = nil, opensDialog: Bool = false,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                LibraryIcon(icon, selected: active)
+                Text(title).font(.system(size: 14, weight: active ? .medium : .regular))
+                    .lineLimit(1).minimumScaleFactor(0.92)
+                Spacer(minLength: 0)
+                if let count, count > 0 { Text(String(count)).foregroundStyle(.secondary) }
+                if opensDialog {
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                }
+            }.padding(.horizontal, 9).frame(minHeight: 28, idealHeight: 30, maxHeight: 35)
+                .contentShape(Rectangle())
+        }.buttonStyle(PodSidebarStyle(selected: active)).accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private var sidebarContent: some View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
                 DeviceBadge(player: $model.player)
                     .id(library.device.id)
+                    .help(deviceDescription)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(deviceName)
                         .font(.system(size: 15, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.85)
-                    if library.isTouch, let pid = model.touches.first?.product, let detail = TouchMedia.detail(pid) {
+                    if library.isTouch, let pid = model.touches.first?.product, let detail = TouchMedia.detail(pid, model: library.device.modelNumber) {
                         Text(detail).font(.caption).foregroundStyle(.secondary)
                     }
                     Text(songCount(library.songs.count)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.9)
@@ -469,82 +501,89 @@ private struct BrowserView: View {
                         .accessibilityLabel(tr("Занято на диске", "Disk space used")).tint(accent)
                     Text(tr("Свободно \(volume(library.free)) из \(volume(library.capacity))", "\(volume(library.free)) free of \(volume(library.capacity))")).font(.system(size: 11)).foregroundStyle(.secondary)
                         .lineLimit(1).minimumScaleFactor(0.9)
-                }.padding(.horizontal, 16).padding(.top, 15)
+                }.padding(.horizontal, 16).padding(.top, 11)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(tr("Медиатека", "Library")).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
                     .padding(.leading, 10).padding(.bottom, 4)
                 ForEach(Mode.allCases, id: \.self) { mode in
-                    let active = !model.showArtwork && mode == model.mode
-                    Button { model.navigate(mode) } label: {
-                        HStack(spacing: 9) {
-                            LibraryIcon(.init(mode), selected: active)
-                            Text(mode.label).font(.system(size: 14, weight: active ? .medium : .regular))
-                            Spacer()
-                        }.padding(.horizontal, 9).frame(height: 35)
-                            .contentShape(Rectangle())
-                    }.buttonStyle(PodSidebarStyle(selected: active)).accessibilityAddTraits(active ? .isSelected : [])
-                }
-                if !library.isTouch {
-                    classicTools
-                }
-            }.padding(.horizontal, 9).padding(.top, 14)
-            Spacer(minLength: 7)
-            VStack(alignment: .leading, spacing: 2) {
-                if !model.demo {
-                    if library.isTouch {
-                        Button { model.openSyncApp("com.apple.Music") } label: { Label(tr("Открыть «Музыку»", "Open Music"), systemImage: "music.note") }
-                    } else {
-                        if model.touches.count == 1 {
-                            Button { model.openTouch() } label: { Label(tr("Открыть iPod touch", "Open iPod touch"), systemImage: "ipodtouch") }
-                                .disabled(model.busy != nil)
-                        }
-                        Button { model.showBackups() } label: { Label(tr("Резервные копии", "Backups"), systemImage: "clock.arrow.circlepath") }
-                            .help(tr("Открыть папку на Mac", "Open the backups folder on your Mac"))
+                    sidebarLink(mode.label, icon: .init(mode), active: model.section == .music && mode == model.mode) {
+                        model.navigate(mode)
                     }
-                    Button { model.selectDevice() } label: { Label(tr("Открыть другой диск…", "Open Another Disk…"), systemImage: "externaldrive") }
-                        .disabled(model.busy != nil)
-                } else {
-                    Button { model.disconnect() } label: { Label(tr("Выйти из деморежима", "Exit Demo"), systemImage: "rectangle.portrait.and.arrow.right") }
-                        .disabled(model.busy != nil)
                 }
-                Button { model.showSettings = true } label: { Label(tr("Настройки", "Settings"), systemImage: "gearshape") }
-                    .disabled(model.busy != nil).help(tr("Настройки (⌘,)", "Settings (⌘,)"))
-                Button { model.showInfo = true } label: { Label(tr("Как пользоваться", "Poddrop Help"), systemImage: "questionmark.circle") }
-            }.buttonStyle(SidebarUtilityStyle()).frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 9).padding(.bottom, 12)
+                if model.deviceBody.supportsArtworkRepair {
+                    sidebarLink(tr("Обложки", "Artwork"), icon: .photo, active: model.section == .artwork,
+                                count: model.issues?.count) {
+                        if model.issues == nil { model.report = nil; model.checkArtwork() }
+                        else { model.section = .artwork }
+                    }.disabled(model.busy != nil)
+                }
+                if model.deviceBody.supportsGrouping {
+                    sidebarLink(tr("Дубли альбомов", "Duplicate Albums"), icon: .copies, opensDialog: true) {
+                        model.findSplitAlbums()
+                    }.disabled(!model.canGroup)
+                        .help(tr("Найти альбомы, разбитые из-за гостевых исполнителей", "Find albums split by guest credits"))
+                }
+                sidebarLink("Last.fm", icon: .lastFM, active: model.section == .lastFM) {
+                    model.section = .lastFM
+                }.disabled(model.busy != nil && model.section != .lastFM)
+            }.padding(.horizontal, 9).padding(.top, 11)
+            Spacer(minLength: 8).layoutPriority(-1)
         }
     }
 
-    @ViewBuilder private var classicTools: some View {
-        Button {
-            if model.issues == nil { model.report = nil; model.checkArtwork() }
-            else { model.showArtwork = true }
-        } label: {
-            HStack(spacing: 9) {
-                LibraryIcon(.photo, selected: model.showArtwork)
-                Text(tr("Обложки", "Artwork")).font(.system(size: 14, weight: model.showArtwork ? .medium : .regular))
-                Spacer()
-                if let count = model.issues?.count, count > 0 { Text("\(count)").foregroundStyle(.secondary) }
-            }.padding(.horizontal, 9).frame(height: 35)
-                .contentShape(Rectangle())
-        }.buttonStyle(PodSidebarStyle(selected: model.showArtwork)).accessibilityAddTraits(model.showArtwork ? .isSelected : []).disabled(model.busy != nil)
-        Button { model.findSplitAlbums() } label: {
-            HStack(spacing: 9) {
-                LibraryIcon(.copies)
-                Text(tr("Дубли альбомов", "Duplicate Albums")).font(.system(size: 14)).lineLimit(1).minimumScaleFactor(0.92)
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-            }.padding(.horizontal, 9).frame(height: 35).contentShape(Rectangle())
-        }.buttonStyle(PodSidebarStyle()).disabled(!model.canEdit)
-            .help(tr("Найти альбомы, которые Cover Flow разделяет из-за приглашённых исполнителей", "Find albums that appear more than once in Cover Flow because of guest credits"))
+    private var sidebarActions: some View {
+        HStack(spacing: 0) {
+            if model.demo {
+                IconAction(symbol: "rectangle.portrait.and.arrow.right", label: tr("Выйти из деморежима", "Exit Demo")) {
+                    model.disconnect()
+                }.disabled(model.busy != nil)
+            } else {
+                if library.isTouch {
+                    IconAction(symbol: "music.note", label: tr("Открыть «Музыку»", "Open Music")) {
+                        model.openSyncApp("com.apple.Music")
+                    }
+                } else {
+                    if model.touches.count == 1 {
+                        IconAction(symbol: "ipodtouch", label: tr("Открыть iPod touch", "Open iPod touch")) {
+                            model.openTouch()
+                        }.disabled(model.busy != nil)
+                        Spacer(minLength: 3)
+                    }
+                    IconAction(symbol: "clock.arrow.circlepath", label: tr("Резервные копии", "Backups")) {
+                        model.showBackups()
+                    }
+                }
+                Spacer(minLength: 3)
+                IconAction(symbol: "externaldrive", label: tr("Открыть другой диск…", "Open Another Disk…")) {
+                    model.selectDevice()
+                }.disabled(model.busy != nil)
+            }
+            Spacer(minLength: 3)
+            IconAction(symbol: "gearshape", label: tr("Настройки (⌘,)", "Settings (⌘,)")) {
+                model.showSettings = true
+            }.disabled(model.busy != nil)
+            Spacer(minLength: 3)
+            IconAction(symbol: "questionmark.circle", label: tr("Справка", "Help")) {
+                model.showInfo = true
+            }
+        }
+        .padding(.horizontal, model.demo ? 26 : 14)
+        .padding(.vertical, 9)
     }
 
+
+    private var deviceDescription: String {
+        if library.isTouch || model.demo { return deviceName }
+        let name = model.player.look.modelName(partNumber: library.device.modelNumber)
+        let connection = model.mounted ? model.deviceBody.diskConnection : tr("Копия медиатеки", "Library copy")
+        return name + "\n" + connection
+    }
 
     private var deviceName: String {
         if model.demo { return tr("Демо iPod", "Demo iPod") }
         let name = library.device.volumeName
-        return name.isEmpty || name == "iPod" ? model.player.look.title : name
+        return name.isEmpty || name == "iPod" ? model.player.look.modelName(partNumber: library.device.modelNumber) : name
     }
 
     private var searchPrompt: String {
@@ -654,6 +693,12 @@ private struct BrowserView: View {
         }
     }
 
+    private var lowSpace: Bool { library.free > 0 && library.free < 100_000_000 && !model.demo }
+
+    private var needsWarning: Bool {
+        library.readOnly == nil && (lowSpace || !model.saveAudio)
+    }
+
     var status: some View {
         HStack(spacing: 8) {
             if let busy = model.busy {
@@ -661,11 +706,14 @@ private struct BrowserView: View {
                 Text(busy).lineLimit(1).truncationMode(.middle)
                 Spacer()
                 if model.canCancel { Button(tr("Остановить", "Stop")) { model.stopWork() } }
-            } else if !selection.empty && !model.showArtwork {
+            } else if !selection.empty && model.section == .music {
                 let rows = displayed.filter { selection.keys.contains($0.id) }
                 let count = rows.reduce(0) { $0 + $1.songs.count }
                 let size = rows.reduce(Int64(0)) { $0 + $1.bytes }
-                Text(tr("Выбрано \(rows.count) · \(songCount(count)) · \(volume(size))", "\(rows.count) selected · \(songCount(count)) · \(volume(size))")).lineLimit(1).monospacedDigit()
+                let selected = rows.contains { $0.folder != nil }
+                    ? tr("Выбрано \(rows.count), всего \(songCount(count))", "\(rows.count) selected, \(songCount(count))")
+                    : songCount(count)
+                Text("\(selected) (\(volume(size)))").lineLimit(1).monospacedDigit()
                 Spacer()
                 Button(tr("Снять выделение", "Deselect All")) { selection = RowSelection() }.buttonStyle(.link)
                 if !library.isTouch {
@@ -680,20 +728,13 @@ private struct BrowserView: View {
                     if !report.details.isEmpty {
                         Button(tr("Подробнее (\(report.details.count))", "Details (\(report.details.count))")) { model.showReport = true }.buttonStyle(.link)
                     }
-                } else if model.showArtwork {
-                    Label(tr("Проверка обложек работает без интернета", "Artwork scans run offline"), systemImage: "externaldrive").foregroundStyle(.secondary)
-                } else if !model.saveAudio && library.readOnly == nil {
-                    Label(tr("Удаление без копии музыки на Mac", "Deleted music won’t be backed up on your Mac"), systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
-                } else if library.readOnly == nil {
-                    let lowSpace = library.free > 0 && library.free < 100_000_000 && !model.demo
+                } else if needsWarning {
                     Label(lowSpace
-                        ? tr("Свободно всего \(volume(library.free)). Удалите ненужную музыку.", "Only \(volume(library.free)) free. Delete some music to make room.")
-                        : tr("Перетащите сюда треки или папки из Finder", "Drag tracks or folders here from Finder"),
-                          systemImage: lowSpace ? "externaldrive.badge.exclamationmark" : "arrow.down.doc")
+                          ? tr("Осталось \(volume(library.free))", "\(volume(library.free)) left")
+                          : tr("Удаление без резервной копии", "Music backups are off"),
+                          systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.secondary).lineLimit(1)
-                } else if library.isTouch {
-                    Label(tr("iPod touch подключён по USB", "iPod touch connected via USB"), systemImage: "cable.connector").foregroundStyle(.secondary)
-                } else { Label(tr("Только чтение", "Read-only"), systemImage: "lock") }
+                }
                 Spacer(minLength: 5)
                 if model.canUndo {
                     Button { model.perform(.undo) } label: {
@@ -725,7 +766,7 @@ private struct MusicRow: View {
         }.buttonStyle(.plain)
             .accessibilityLabel(selected ? tr("Снять выделение с «\(row.name)»", "Deselect “\(row.name)”") : tr("Выбрать «\(row.name)»", "Select “\(row.name)”"))
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .help(tr("Выбрать несколько · Shift для диапазона · ⌘A для всего списка", "Select multiple items. Shift-click to select a range, or press ⌘A to select all."))
+            .help(tr("Shift выделяет диапазон, ⌘A выбирает все строки", "Shift-click to select a range. Press ⌘A to select all."))
     }
 
     @ViewBuilder private var leadingImage: some View {
@@ -734,7 +775,7 @@ private struct MusicRow: View {
             EmptyView()
         case .album, .track:
             if let source = model.thumbnails {
-                MusicThumbnail(source: source, row: row, enabled: model.busy == nil)
+                MusicThumbnail(source: source, item: .row(row), enabled: model.busy == nil)
                     .id(ObjectIdentifier(source))
             }
         case .folder:
@@ -762,7 +803,7 @@ private struct MusicRow: View {
                     Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.tertiary).opacity(row.folder == nil || selecting ? 0 : 1)
                 }.contentShape(Rectangle()).frame(height: 56)
-            }.buttonStyle(.plain).help([row.name,row.subtitle].joined(separator: " · "))
+            }.buttonStyle(.plain).help([row.name, row.subtitle].filter { !$0.isEmpty }.joined(separator: "\n"))
             if row.kind == .artist {
                 selectionButton.opacity(hover || selecting ? 1 : 0)
             }
@@ -785,31 +826,35 @@ private struct HelpView: View {
     @Environment(\.dismiss) var dismiss
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(tr("Poddrop и iPod", "Using Poddrop with Your iPod")).font(.title2.bold())
-            tip("cable.connector", "iPod touch",
-                tr("Подключите плеер по USB, разблокируйте и при необходимости подтвердите доверие к Mac. Poddrop открывает музыку для просмотра. После синхронизации в Finder обновите список через ⌘R.",
-                   "Connect via USB, unlock your iPod, and tap Trust if prompted. You can browse music in Poddrop. After syncing in Finder, press ⌘R to refresh."))
-            tip("externaldrive", "iPod Classic",
-                tr("Дождитесь появления диска в Finder. Перед добавлением и удалением музыки отключите автосинхронизацию, чтобы она не заменила изменения.",
-                   "Wait for your iPod disk to appear in Finder. Before adding or deleting music, turn off automatic syncing to keep it from overwriting your changes."))
-            tip("folder", tr("Папки и артисты", "Folders and Artists"),
-                tr("Poddrop запоминает структуру новых папок на этом Mac. В «Артистах» откройте исполнителя, затем альбом. Если в тегах указан исполнитель альбома, все его треки будут вместе.",
-                   "Poddrop remembers imported folders on this Mac. In Artists, open an artist, then an album. The Album Artist tag keeps tracks from the same album together."))
-            tip("plus", tr("Добавление", "Adding Music"),
-                tr("Перетащите папку или файлы MP3, M4A, WAV, AIFF, AAC или FLAC в окно. В настройках выберите, во что преобразовать FLAC – AAC, MP3 или Apple Lossless. Оригиналы на Mac останутся без изменений.",
-                   "Drag a folder or MP3, M4A, WAV, AIFF, AAC, or FLAC files into the window. In Settings, choose AAC, MP3, or Apple Lossless for FLAC imports. The originals stay on your Mac."))
-            tip("checklist", tr("Выделение", "Selecting Items"),
-                tr("Нажмите ⌘ и кликните по строке или используйте отметку рядом с ней. В «Артистах» она появится справа при наведении. Shift выделит диапазон, ⌘A – весь текущий список.",
-                   "Command-click a row or use its checkbox. In Artists, hover over a row to see the checkbox on the right. Shift-click to select a range or press ⌘A to select all."))
-            tip("trash", tr("Удаление и отмена", "Deleting and Undoing"),
-                tr("Корзина удаляет музыку с iPod и из плейлистов. Для отмены нажмите ⌘Z. Если отключить копии в настройках, удаление будет необратимым.",
-                   "Click the trash icon to delete music from your iPod and its playlists. Press ⌘Z to undo. If you turn off backups in Settings, deletions are permanent."))
-            tip("photo", tr("Обложки", "Artwork"),
-                tr("В разделе «Обложки» можно проверить медиатеку и исправить пропуски. Кнопка с папкой открывает выбор картинки. «Cover Flow…» упорядочивает миниатюры.",
-                   "Open Artwork to check your library and fill in missing covers. Click the folder icon to choose an image. Use Cover Flow to reorder thumbnails."))
-            tip("eject", tr("Отключение", "Ejecting Your iPod"),
-                tr("Дождитесь окончания записи и нажмите ⏏ рядом с названием плеера. После извлечения можно отсоединить кабель.",
-                   "Wait for Poddrop to finish writing, then click ⏏ next to your iPod’s name. Once it’s ejected, you can unplug the cable."))
+            Text(tr("Справка Poddrop", "Poddrop Help")).font(.title2.bold())
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    tip("externaldrive", "iPod, mini, photo, video, classic, nano, shuffle",
+                        tr("Дождитесь появления диска в Finder и отключите автосинхронизацию. Poddrop проверит модель и медиатеку. Если формат неизвестен, запись будет отключена.",
+                           "Wait for the disk in Finder and turn off automatic syncing. Poddrop checks the model and library before allowing changes."))
+                    tip("cable.connector", "iPod touch",
+                        tr("Разблокируйте плеер и подтвердите доверие к Mac. Для синхронизации используйте Finder. В Poddrop доступен только просмотр.",
+                           "Unlock your iPod and tap Trust if asked. Browse music in Poddrop and sync in Finder."))
+                    tip("plus", tr("Добавление музыки", "Adding Music"),
+                        tr("Перетащите папки или треки из Finder. Формат для FLAC выбирается в настройках. Оригиналы останутся на Mac.",
+                           "Drag folders or tracks from Finder. Choose the FLAC conversion format in Settings. Your originals stay on your Mac."))
+                    tip("checklist", tr("Выделение", "Selection"),
+                        tr("Удерживайте ⌘, чтобы выбрать несколько строк, или Shift для диапазона. ⌘A выделяет весь список.",
+                           "Command-click to select individual rows, Shift-click for a range, or press ⌘A to select all."))
+                    tip("trash", tr("Удаление", "Deleting Music"),
+                        tr("Треки удаляются с iPod и из плейлистов. Если включены резервные копии, нажмите ⌘Z для отмены. Без копии удаление необратимо.",
+                           "Deleting a track also removes it from playlists. Press ⌘Z to undo if backups are on. Without a backup, deletion is permanent."))
+                    tip("photo", tr("Обложки", "Artwork"),
+                        tr("В «Обложках» запустите поиск или выберите картинку на Mac. На iPod classic кнопка Cover Flow упорядочивает миниатюры.",
+                           "In Artwork, search for covers or pick an image on your Mac. On iPod classic, use Cover Flow to reorder thumbnails."))
+                    tip("waveform", "Last.fm",
+                        tr("Откройте Last.fm слева и подключите аккаунт. Проверьте треки за последние 14 дней и нажмите «Отправить».",
+                           "Select Last.fm in the sidebar and connect your account. Review plays from the last 14 days and click Scrobble."))
+                    tip("eject", tr("Извлечение", "Ejecting"),
+                        tr("Дождитесь окончания записи и нажмите ⏏ рядом с названием плеера. После извлечения отсоедините кабель.",
+                           "Wait for the transfer to finish and click ⏏ next to the iPod name. Unplug the cable after the disk ejects."))
+                }.padding(.vertical, 4).padding(.trailing, 10)
+            }.frame(maxHeight: 410)
             HStack { Spacer(); Button(tr("Готово", "Done")) { dismiss() }.keyboardShortcut(.defaultAction) }
         }.padding(22).frame(width: 552)
     }

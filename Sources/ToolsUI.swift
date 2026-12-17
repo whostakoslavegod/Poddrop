@@ -4,6 +4,10 @@ import MinpodKit
 struct PodSettings: View {
     @ObservedObject var model: PodModel
     @Environment(\.dismiss) var dismiss
+    #if !PODDROP_SPARKLE
+    static let autoCheckKey = "checkForUpdatesAtLaunch"
+    @AppStorage(autoCheckKey) private var checkAtLaunch = true
+    #endif
 
     private var format: Binding<FLACOptions.Format> {
         Binding(get: { model.flac.format }, set: { model.flac = FLACOptions.saved($0) })
@@ -24,60 +28,75 @@ struct PodSettings: View {
             }
             Divider()
             VStack(alignment: .leading, spacing: 9) {
-                Label(tr("При добавлении FLAC", "When importing FLAC"), systemImage: "waveform")
-                    .font(.headline)
+                Text(tr("Импорт FLAC", "FLAC Import")).font(.headline)
                 Picker(tr("Формат", "Format"), selection: format) {
                     Text("AAC").tag(FLACOptions.Format.aac)
                     Text("MP3").tag(FLACOptions.Format.mp3)
                     Text("Apple Lossless").tag(FLACOptions.Format.alac)
                 }.pickerStyle(.segmented).labelsHidden()
-                if model.flac.format == .alac {
-                    Text(tr("ALAC в M4A · 16 бит, 44,1 или 48 кГц. Для iPod записи высокого разрешения приводятся к этим параметрам. Файлы занимают больше места.",
-                            "ALAC in M4A · 16-bit, 44.1 or 48 kHz. Higher-resolution audio is converted to these settings for iPod compatibility. Files take up more space."))
-                        .font(.callout).foregroundStyle(.secondary)
-                } else {
-                    HStack {
-                        Text(model.flac.format == .mp3 ? tr("Файл MP3", "MP3 file") : tr("Файл M4A", "M4A file"))
+                HStack {
+                    if model.flac.format == .alac {
+                        Text(tr("M4A, 16 бит, 44,1 или 48 кГц", "M4A, 16-bit, 44.1 or 48 kHz"))
                             .foregroundStyle(.secondary)
-                        Spacer()
+                    } else {
                         Picker(tr("Битрейт", "Bitrate"), selection: rate) {
                             ForEach(FLACOptions.rates, id: \.self) { value in
                                 Text(tr("\(value) кбит/с", "\(value) kbps")).tag(value)
                             }
                         }.fixedSize()
                     }
+                    Spacer()
+                    Text(tr("Оригиналы останутся на Mac.", "Originals stay on your Mac."))
+                        .font(.callout).foregroundStyle(.secondary)
                 }
-                Text(tr("Оригиналы на Mac и уже добавленные треки останутся без изменений.",
-                        "Your originals on this Mac and tracks already on the iPod stay unchanged."))
-                    .font(.callout).foregroundStyle(.secondary)
             }
             Divider()
             VStack(alignment: .leading, spacing: 7) {
-                Toggle(tr("Сохранять удаляемые треки на Mac", "Keep a copy of removed tracks on this Mac"), isOn: $model.saveAudio)
-                    .toggleStyle(.switch).font(.headline)
+                Toggle(isOn: $model.saveAudio) {
+                    Text(tr("Копии удалённых треков на Mac", "Back up deleted songs on this Mac"))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.toggleStyle(.switch).font(.headline)
                 if model.saveAudio {
-                    Text(tr("Копия позволяет отменить удаление через ⌘Z. Очистить копии можно в папке резервных копий.",
-                            "Press ⌘Z to undo a removal. You can delete the copies from the Backups folder."))
+                    Text(tr("Чтобы вернуть треки на iPod, нажмите ⌘Z.",
+                            "Press ⌘Z to restore the songs to your iPod."))
                         .foregroundStyle(.secondary)
                 } else {
-                    Label(tr("Poddrop запросит подтверждение. Отменить удаление будет невозможно.",
-                             "Poddrop will ask for confirmation. You won’t be able to undo a removal."), systemImage: "exclamationmark.triangle")
+                    Label(tr("После подтверждения удаление нельзя отменить.",
+                             "Once you confirm, you can’t undo the deletion."), systemImage: "exclamationmark.triangle")
+                    Text(tr("Poddrop продолжит копировать базу iPod. Прежние копии останутся на Mac.",
+                            "Poddrop still backs up the iPod database and keeps existing backups."))
+                        .foregroundStyle(.secondary)
                 }
-                Text(tr("Копия базы сохраняется всегда. Эта настройка не удаляет прежние копии.",
-                        "Poddrop always backs up the database. Existing backups are kept."))
-                    .foregroundStyle(.secondary)
             }.font(.callout)
             Divider()
             VStack(alignment: .leading, spacing: 7) {
-                Toggle(tr("Искать недостающие обложки в интернете", "Look up missing artwork online"), isOn: $model.onlineCovers)
-                    .toggleStyle(.switch).font(.headline)
-                Text(tr("Сначала Poddrop проверяет теги и папку альбома. Если обложки нет, ищет точное совпадение по альбому и исполнителю в MusicBrainz, Cover Art Archive и Deezer. Список треков остаётся на Mac.",
-                        "Poddrop checks the tags and album folder first. If artwork is missing, it uses the artist and album to find an exact match via MusicBrainz, Cover Art Archive and Deezer. Track lists stay on this Mac."))
+                Toggle(isOn: $model.onlineCovers) {
+                    Text(tr("Искать обложки в интернете", "Find missing artwork online"))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.toggleStyle(.switch).font(.headline)
+                    .help(tr("Poddrop ищет альбомы в MusicBrainz и Deezer, а обложки загружает из Cover Art Archive и Deezer. Список треков остаётся на Mac.",
+                             "Poddrop looks up albums on MusicBrainz and Deezer and downloads artwork from Cover Art Archive and Deezer. Track lists stay on this Mac."))
+                Text(model.onlineCovers
+                     ? tr("Сначала поиск в тегах и папке альбома, затем в MusicBrainz и Deezer по точному совпадению альбома и исполнителя.",
+                          "After checking tags and the album folder, Poddrop looks for an exact artist and album match on MusicBrainz and Deezer.")
+                     : tr("Poddrop ищет обложки только в тегах, папке альбома и на iPod.",
+                          "Poddrop only checks the tags, album folder and iPod for artwork."))
                     .font(.callout).foregroundStyle(.secondary)
             }
+            Divider()
+            #if PODDROP_SPARKLE
+            UpdatePreferences()
+            #else
+            Toggle(isOn: $checkAtLaunch) {
+                Text(tr("Проверять обновления при запуске", "Check for updates at launch"))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.toggleStyle(.switch).font(.headline)
+                .help(tr("Poddrop проверяет версию на GitHub. Обновления устанавливаются вручную.",
+                         "Poddrop checks GitHub for new versions. You install updates manually."))
+            #endif
             HStack {
                 if model.library != nil && !model.demo && !model.browsingTouch {
-                    Button(tr("Резервные копии…", "Backups…")) { model.showBackups() }
+                    Button(tr("Открыть папку с копиями", "Open Backups Folder")) { model.showBackups() }
                 }
                 Spacer()
                 Button(tr("Готово", "Done")) { dismiss() }.keyboardShortcut(.defaultAction)
@@ -103,6 +122,11 @@ struct ArtworkPanel: View {
         }
     }
 
+    private func scan() {
+        model.report = nil
+        model.checkArtwork()
+    }
+
     var body: some View {
         let rows = filtered
         VStack(spacing: 0) {
@@ -110,16 +134,16 @@ struct ArtworkPanel: View {
                 Text(tr("Обложки", "Artwork")).font(.system(size: 23, weight: .bold)).fixedSize()
                 Spacer(minLength: 0)
                 if model.issues != nil {
-                    PodSearch(prompt: tr("Поиск обложек", "Search Artwork"), text: $term, focus: $searching)
+                    PodSearch(prompt: tr("Альбом или артист", "Album or Artist"), text: $term, focus: $searching)
                         .frame(minWidth: 128, idealWidth: 165, maxWidth: 215)
                         .help(tr("Поиск по альбому или исполнителю", "Search by album or artist"))
                 }
                 Button { model.inspectLayout() } label: {
                     Label("Cover Flow…", systemImage: "square.stack.3d.up").padding(.horizontal, 12).frame(height: 34)
                         .contentShape(Capsule())
-                }.buttonStyle(.plain).podGlass(17).fixedSize().disabled(!model.canEdit)
-                    .help(tr("Рассчитать оптимизацию Cover Flow для всей медиатеки", "Check whether Cover Flow can be optimized for this library"))
-                Button { model.report = nil; model.checkArtwork() } label: {
+                }.buttonStyle(.plain).podGlass(17).fixedSize().disabled(!model.canOptimize)
+                    .help(tr("Проверить порядок обложек в Cover Flow", "Check artwork order in Cover Flow"))
+                Button(action: scan) {
                     Image(systemName: "arrow.clockwise").frame(width: 34, height: 34).contentShape(Circle())
                 }.buttonStyle(.plain).podGlass(17).disabled(model.busy != nil)
                     .accessibilityLabel(tr("Проверить обложки", "Check Artwork")).help(tr("Проверить обложки", "Check Artwork"))
@@ -130,7 +154,7 @@ struct ArtworkPanel: View {
                         Text(tr("Все (\(issues.count))", "All (\(issues.count))")).tag(ArtworkProblem?.none)
                         Text(tr("Нет обложки (\(count(.missing)))", "Missing (\(count(.missing)))")).tag(ArtworkProblem?.some(.missing))
                         Text(tr("Частично (\(count(.partial)))", "Partial (\(count(.partial)))")).tag(ArtworkProblem?.some(.partial))
-                        Text(tr("Сбои (\(count(.broken)))", "Damaged (\(count(.broken)))")).tag(ArtworkProblem?.some(.broken))
+                        Text(tr("Повреждены (\(count(.broken)))", "Damaged (\(count(.broken)))")).tag(ArtworkProblem?.some(.broken))
                     }.pickerStyle(.segmented).labelsHidden().padding(.horizontal, 22)
                     HStack(spacing: 10) {
                         let available = issues.filter(\.recoverable).count
@@ -142,12 +166,16 @@ struct ArtworkPanel: View {
                         Button(tr("Исправить (\(rows.count))", "Repair (\(rows.count))")) {
                             batch = rows
                             confirm = true
-                        }.buttonStyle(PodPrimary()).disabled(!model.canEdit || rows.isEmpty)
+                        }.buttonStyle(PodPrimary()).disabled(!model.canRepair || rows.isEmpty)
                     }.padding(.horizontal, 22).padding(.vertical, 12)
                     Divider()
                     if rows.isEmpty {
-                        empty(tr("Нет совпадений", "No Matches"), icon: "magnifyingglass",
-                              detail: tr("Измените запрос или выберите другой фильтр.", "Try another search or choose a different filter."))
+                        empty(tr("Совпадений нет", "No Results"), icon: "magnifyingglass",
+                              action: (tr("Сбросить поиск и фильтры", "Clear Search and Filters"), {
+                                  term = ""
+                                  problem = nil
+                                  localOnly = false
+                              }))
                     } else {
                         ScrollView {
                             LazyVStack(spacing: 0) {
@@ -159,18 +187,13 @@ struct ArtworkPanel: View {
                         }
                     }
                 } else {
-                    empty(tr("Проблем не найдено", "No Issues Found"), icon: "checkmark.circle",
-                          detail: tr("Ссылки и миниатюры альбомов прошли проверку.",
-                                     "All artwork links and album thumbnails passed the check."))
+                    empty(tr("Все обложки в порядке", "No Artwork Issues"), icon: "checkmark.circle")
                 }
             } else if model.busy != nil {
-                empty(tr("Идёт проверка", "Checking Artwork…"), icon: "square.stack.3d.up",
-                      detail: tr("Сверяем обложки с треками и проверяем три размера миниатюр на диске.",
-                                 "Poddrop is matching artwork to songs and checking all three thumbnail sizes on the iPod."))
+                empty(tr("Проверка обложек…", "Checking Artwork…"), icon: "square.stack.3d.up")
             } else {
-                empty(tr("Проверка обложек", "Check Artwork"), icon: "photo.on.rectangle.angled",
-                      detail: tr("Нажмите «Проверить», чтобы найти альбомы без картинки и повреждённые миниатюры.",
-                                 "Click Check Artwork to find missing album covers and damaged thumbnails."))
+                empty(tr("Обложки на iPod", "Artwork on iPod"), icon: "photo.on.rectangle.angled",
+                      action: (tr("Проверить обложки", "Check Artwork"), scan))
             }
         }
         .onChange(of: model.issues?.map(\.id)) {
@@ -181,24 +204,23 @@ struct ArtworkPanel: View {
         }
         .alert(tr("Исправить обложки выбранных альбомов?", "Repair artwork for the selected albums?"), isPresented: $confirm) {
             Button(tr("Отмена", "Cancel"), role: .cancel) {}
-            Button(tr("Исправить", "Repair")) { model.perform(.repair(batch, nil)) }
+            Button(tr("Исправить (\(batch.count))", "Repair (\(batch.count))")) { model.perform(.repair(batch, nil)) }
         } message: {
             let source = model.onlineCovers && !model.demo && !batch.allSatisfy(\.recoverable)
-                ? tr("Если локальной картинки нет, Poddrop поищет точное совпадение в интернете.",
-                     "If artwork is missing locally, Poddrop will look for an exact match online.")
-                : tr("Поиск работает только локально.", "Poddrop will only search locally.")
-            Text(tr("Альбомов в списке – \(batch.count). Обновятся только проблемные треки. \(source) Изменение можно отменить через ⌘Z.",
-                    "Albums selected – \(batch.count). Poddrop will update only tracks with artwork issues. \(source) Press ⌘Z to undo."))
+                ? tr("Сначала поиск на iPod, затем в интернете.", "Poddrop checks the iPod first, then searches online.")
+                : tr("Поиск только на iPod.", "Poddrop will search the iPod only.")
+            Text(tr("Poddrop добавит недостающие обложки и заменит повреждённые. \(source) Для отмены нажмите ⌘Z.",
+                    "Only songs with missing or damaged artwork will change. \(source) Press ⌘Z to undo."))
         }
     }
 
     private func count(_ kind: ArtworkProblem) -> Int { model.issues?.filter { $0.kind == kind }.count ?? 0 }
 
-    private func empty(_ name: String, icon: String, detail: String) -> some View {
+    private func empty(_ name: String, icon: String, action: (title: String, run: () -> Void)? = nil) -> some View {
         VStack(spacing: 12) {
             Image(systemName: icon).font(.system(size: 36)).foregroundStyle(.secondary)
-            Text(name).font(.title3.bold())
-            Text(detail).foregroundStyle(.secondary).frame(maxWidth: 350).multilineTextAlignment(.center)
+            Text(name).font(.headline)
+            if let action { Button(action.title, action: action.run).buttonStyle(.link) }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -211,17 +233,17 @@ struct ArtworkPanel: View {
                 Text(issue.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                 Text(issue.artist).lineLimit(1)
                 Text(issue.reason).font(.callout).foregroundStyle(.secondary).lineLimit(2)
-            }.help([issue.title,issue.artist,issue.reason].joined(separator: " · "))
+            }.help([issue.title, issue.artist, issue.reason].filter { !$0.isEmpty }.joined(separator: "\n"))
             Spacer(minLength: 0)
             Button(issue.recoverable ? tr("Восстановить", "Restore") : tr("Найти", "Find")) { model.perform(.repair([issue], nil)) }
                 .help(issue.recoverable
-                      ? tr("Взять сохранившуюся обложку альбома", "Restore artwork from a copy on the iPod")
-                      : tr("Найти и установить обложку для проблемных треков", "Find and apply artwork to affected songs"))
+                      ? tr("Восстановить обложку с iPod", "Restore artwork from the iPod")
+                      : tr("Найти и добавить обложку", "Find and apply artwork"))
             Button { model.chooseCover(issue) } label: {
                 Image(systemName: "folder").frame(width: 26, height: 28)
             }.buttonStyle(.borderless).help(tr("Выбрать картинку на Mac", "Choose an image on this Mac"))
                 .accessibilityLabel(tr("Выбрать картинку для «\(issue.title)»", "Choose artwork for “\(issue.title)”"))
-        }.padding(.vertical, 11).disabled(!model.canEdit)
+        }.padding(.vertical, 11).disabled(!model.canRepair)
     }
 }
 
@@ -239,37 +261,45 @@ struct CoverFlowDialog: View {
         }
     }
 
+    private func storage(_ title: String, bytes: Int64, icon: String) -> some View {
+        LabeledContent {
+            Text(volume(bytes)).monospacedDigit()
+        } label: {
+            Label(title, systemImage: icon)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Label(tr("Оптимизация Cover Flow", "Optimize Cover Flow"), systemImage: "square.stack.3d.up")
                 .font(.title2.bold())
             if plan.pairs == 0 {
-                Text(tr("Для сравнения нужны хотя бы две обложки. Добавьте музыку с обложками или исправьте пропуски в медиатеке.",
-                        "Poddrop needs at least two covers to compare. Add music with artwork or fill in missing covers."))
+                Text(tr("Для оптимизации нужны хотя бы две обложки.",
+                        "Cover Flow needs at least two covers for optimization."))
             } else {
-                Text(tr("Подряд в файле миниатюр", "Consecutive thumbnail pairs")).font(.headline)
+                Text(tr("Сколько пар обложек записано подряд", "Adjacent cover pairs stored together")).font(.headline)
                 VStack(spacing: 10) {
                     comparison(tr("Сейчас", "Now"), plan.before, color: .secondary)
                     if plan.canOptimize { comparison(tr("После записи", "After"), plan.after, color: .accentColor) }
                 }
-                Text(tr("Poddrop сверяет расположение миниатюр с порядком исполнителей во всей медиатеке. Если соседние картинки лежат рядом, диск может прочитать их быстрее. Скорость зависит от диска и прошивки.",
-                        "Poddrop compares the order of thumbnails on disk with the artist order in your library. Storing adjacent covers together can help the iPod load them faster. Results vary by drive and firmware."))
-                    .foregroundStyle(.secondary)
-                Divider()
                 if plan.canOptimize {
+                    Text(tr("Poddrop отсортирует миниатюры по исполнителям. Так обложки могут загружаться быстрее при прокрутке.",
+                            "Poddrop will sort thumbnails by artist so covers can load faster as you scroll."))
+                        .foregroundStyle(.secondary)
+                    Divider()
                     VStack(alignment: .leading, spacing: 7) {
-                        Label(tr("Копия обложек на Mac · \(volume(plan.backupBytes))", "Artwork backup on this Mac · \(volume(plan.backupBytes))"), systemImage: "desktopcomputer")
-                        Label(tr("Временно на iPod · \(volume(plan.requiredBytes))", "Temporary space on iPod · \(volume(plan.requiredBytes))"), systemImage: "externaldrive")
+                        storage(tr("Копия обложек на Mac", "Artwork backup on this Mac"), bytes: plan.backupBytes, icon: "desktopcomputer")
+                        storage(tr("Временно потребуется на iPod", "Temporary space on iPod"), bytes: plan.requiredBytes, icon: "externaldrive")
                         if plan.reclaimed > 0 {
-                            Label(tr("Освободится на iPod · \(volume(plan.reclaimed))", "Space freed on iPod · \(volume(plan.reclaimed))"), systemImage: "arrow.down.right.and.arrow.up.left")
+                            storage(tr("Освободится на iPod", "Space freed on iPod"), bytes: plan.reclaimed, icon: "arrow.down.right.and.arrow.up.left")
                         }
                     }
-                    Text(tr("Музыка и качество картинок сохранятся. Для отмены нажмите ⌘Z. Дождитесь окончания записи перед отключением iPod.",
-                            "Your music and artwork quality will stay the same. Press ⌘Z to undo. Wait for the update to finish before disconnecting your iPod."))
-                        .foregroundStyle(.secondary)
+                    Text(tr("Не отключайте iPod до конца записи. Музыка и качество обложек не изменятся. Для отмены нажмите ⌘Z.",
+                            "Keep the iPod connected until writing finishes. Music and artwork quality stay the same. Press ⌘Z to undo."))
                 } else {
-                    Text(tr("Повторная запись не улучшит расположение миниатюр. Файлы останутся без изменений.",
-                            "Rewriting the thumbnails won’t improve their order. No files will change."))
+                    Text(tr("Повторная запись не улучшит порядок обложек.",
+                            "Rewriting the thumbnails won’t improve their order."))
+                        .foregroundStyle(.secondary)
                 }
             }
             HStack {
@@ -279,7 +309,7 @@ struct CoverFlowDialog: View {
                     Button(tr("Оптимизировать", "Optimize")) {
                         model.layoutProposal = nil
                         model.perform(.optimize(plan))
-                    }.buttonStyle(.borderedProminent).disabled(!model.canEdit)
+                    }.buttonStyle(.borderedProminent).disabled(!model.canOptimize)
                 } else {
                     Button(tr("Готово", "Done")) { dismiss() }.keyboardShortcut(.defaultAction)
                 }

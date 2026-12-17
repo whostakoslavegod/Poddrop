@@ -141,7 +141,7 @@ extension PodStore {
         }
         var proposals = [SplitAlbum]()
         for (group, songs) in groups {
-            try Task.checkCancellation()
+            try checkPodCancellation()
             guard songs.count > 1, songs.allSatisfy({ records[$0.id]?.u8(at: 0x1E) == 0 }) else { continue }
             let sorted = songs.sorted { a,b in
                 let discA = records[a.id]?.u32(at: 0x5C) ?? 0, discB = records[b.id]?.u32(at: 0x5C) ?? 0
@@ -167,6 +167,7 @@ extension PodStore {
     }
 
     func splitAlbums(in library: Library, progress: ProgressText) throws -> [SplitAlbum] {
+        guard deviceBody.supportsGrouping else { throw PodError.invalid }
         progress(tr("Ищу альбомы с разными исполнителями…", "Finding albums with different track artists…"))
         let db = try editable(library)
         let groups = try splitAlbums(db, fingerprint: library.fingerprint)
@@ -175,6 +176,7 @@ extension PodStore {
     }
 
     func groupAlbums(_ groups: [SplitAlbum], in library: Library, progress: ProgressText) throws -> Report {
+        guard deviceBody.supportsGrouping else { throw PodError.invalid }
         guard !groups.isEmpty, Set(groups.map(\.id)).count == groups.count else { throw PodError.changed }
         progress(tr("Сверяю альбомы перед объединением…", "Checking albums before grouping…"))
         let db = try editable(library)
@@ -183,7 +185,7 @@ extension PodStore {
         let records = Dictionary(uniqueKeysWithValues: db.trackChunks.map { ($0.u32(at: 16), $0) })
         var edited = Set<UInt32>()
         for group in groups {
-            try Task.checkCancellation()
+            try checkPodCancellation()
             guard byID[group.id] == group else { throw PodError.changed }
             // Use the canonical sort-as string of the plain artist when available.
             let plain = group.tracks.first { $0.artist == group.artist }.flatMap { records[$0.id] }
@@ -211,10 +213,11 @@ extension PodStore {
             }
         }
         guard !edited.isEmpty else { throw PodError.changed }
-        progress(tr("Обновляю указатели исполнителей и альбомов…", "Updating artist and album indexes…"))
+        progress(tr("Обновляю список артистов и альбомов…", "Updating artist and album indexes…"))
         let backup = try saveOriginal(db)
         let warnings = try commit(db, to: backup, edited: edited)
         let count = groups.reduce(0) { $0 + $1.changes.count }
-        return Report(text: tr("Объединено альбомов · \(groups.count) · \(songCount(count))", "Albums grouped · \(groups.count) · \(songCount(count))"), details: warnings)
+        let summary = "\(albumCount(groups.count)), \(songCount(count))"
+        return Report(text: tr("Дубли объединены (\(summary))", "Grouped \(albumCount(groups.count)) (\(songCount(count)))"), details: warnings)
     }
 }

@@ -25,7 +25,7 @@ struct AlbumReviewView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(tr("Дубли альбомов в Cover Flow", "Duplicate Albums in Cover Flow")).font(.title2.bold())
-                    Text(tr("Для всех треков альбома останется один исполнитель. Гости будут указаны в названиях песен.", "Poddrop groups each album under one artist and moves guest credits to the track titles."))
+                    Text(tr("У каждого альбома останется один исполнитель. Имена приглашённых артистов перейдут в названия треков.", "Each album will have one artist. Guest credits will move to the song titles."))
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
@@ -34,8 +34,8 @@ struct AlbumReviewView: View {
             if review.albums.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "checkmark.circle").font(.system(size: 36)).foregroundStyle(.secondary)
-                    Text(tr("Подходящих альбомов нет", "No Albums to Group")).font(.title3.bold())
-                    Text(tr("Poddrop пропускает сборники и альбомы, для которых не удалось определить основного исполнителя.", "Poddrop skips compilations and albums where it can’t identify the main artist."))
+                    Text(tr("Дублей для объединения нет", "No Albums to Group")).font(.title3.bold())
+                    Text(tr("Сборники и альбомы без основного исполнителя пропущены.", "Compilations and albums without a clear main artist are excluded."))
                         .frame(maxWidth: 350).multilineTextAlignment(.center).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -53,14 +53,16 @@ struct AlbumReviewView: View {
             HStack(spacing: 12) {
                 if !review.albums.isEmpty {
                     let count = chosen.reduce(0) { $0 + $1.changes.count }
-                    Text(tr("Выбрано \(chosen.count) · \(songCount(count))", "\(chosen.count) selected · \(songCount(count))")).monospacedDigit()
+                    if !chosen.isEmpty {
+                        Text("\(albumCount(chosen.count)), \(songCount(count))").monospacedDigit()
+                    }
                     if !selected.isEmpty { Button(tr("Снять выделение", "Deselect All")) { selected.removeAll() }.buttonStyle(.link) }
                 }
                 Spacer()
                 Button(review.albums.isEmpty ? tr("Готово", "Done") : tr("Закрыть", "Close")) { dismiss() }.keyboardShortcut(.cancelAction)
                 if !review.albums.isEmpty {
                     Button(tr("Объединить…", "Group…")) { confirming = true }
-                        .buttonStyle(.borderedProminent).disabled(chosen.isEmpty || !model.canEdit)
+                        .buttonStyle(.borderedProminent).disabled(chosen.isEmpty || !model.canGroup)
                 }
             }.padding(.horizontal, 20).frame(height: 55)
         }
@@ -74,7 +76,7 @@ struct AlbumReviewView: View {
                 model.perform(.group(batch))
             }
         } message: {
-            Text(tr("Альбомов – \(chosen.count). Изменятся только подписи и сортировка в медиатеке iPod. Треки не удаляются, аудиофайлы и обложки сохраняются. Отмена – ⌘Z.", "Albums selected – \(chosen.count). Poddrop will update artist credits, track titles, and sort order in your iPod library. Audio files and artwork stay intact. Press ⌘Z to undo."))
+            Text(tr("На iPod изменятся имена исполнителей, названия треков и сортировка. Музыка и обложки сохранятся. Для отмены нажмите ⌘Z.", "Artist credits, song titles and sort order will change on your iPod. Audio and artwork stay intact. Press ⌘Z to undo."))
         }
     }
 
@@ -84,7 +86,7 @@ struct AlbumReviewView: View {
                 .textFieldStyle(.roundedBorder).padding(.horizontal, 12).padding(.top, 12)
             HStack {
                 let safe = filtered.filter { !$0.needsReview }
-                Button(tr("Выбрать без спорных (\(safe.count))", "Select Clear Matches (\(safe.count))")) {
+                Button(tr("Выбрать точные совпадения (\(safe.count))", "Select Clear Matches (\(safe.count))")) {
                     selected = Set(safe.map(\.id))
                 }.buttonStyle(.link).disabled(safe.isEmpty)
                 Spacer()
@@ -127,7 +129,7 @@ struct AlbumReviewView: View {
                     Text("\(album.variants) → 1").font(.callout).monospacedDigit().foregroundStyle(.secondary)
                         .help(tr("Варианты поля «Исполнитель» до и после", "Number of artist credits before and after grouping"))
                 }.frame(height: 47).contentShape(Rectangle())
-            }.buttonStyle(.plain).help(album.title + " · " + album.artist)
+            }.buttonStyle(.plain).help(album.title + "\n" + album.artist)
         }.padding(.horizontal, 7)
             .background(active ? Color.accentColor.opacity(0.13) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
     }
@@ -135,9 +137,13 @@ struct AlbumReviewView: View {
     private func details(_ album: SplitAlbum) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(album.title).font(.title3.bold()).lineLimit(2)
-            Text(album.artist + " · " + songCount(album.tracks.count)).foregroundStyle(.secondary).lineLimit(2).padding(.top, 4)
+            HStack(alignment: .firstTextBaseline) {
+                Text(album.artist).lineLimit(2)
+                Spacer(minLength: 4)
+                Text(songCount(album.tracks.count)).fixedSize()
+            }.foregroundStyle(.secondary).padding(.top, 4)
             if album.needsReview {
-                Label(tr("Проверьте вручную. Состав исполнителей неоднозначен.", "Review the artist credits. The main artist is unclear."), systemImage: "exclamationmark.triangle")
+                Label(tr("Проверьте, верно ли указан основной исполнитель.", "Check that the main artist is correct."), systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true).padding(.top, 8)
             }
             Text(tr("Изменения на iPod", "Changes on iPod")).font(.headline).padding(.vertical, 11)
@@ -147,19 +153,17 @@ struct AlbumReviewView: View {
                     ForEach(album.changes) { change in
                         VStack(alignment: .leading, spacing: 4) {
                             let albumOnly = change.track.artist == album.artist && change.title == change.track.title
-                            Text(albumOnly ? change.title : change.track.artist + " · " + change.track.title).foregroundStyle(.secondary)
+                            Text(albumOnly ? change.title : change.track.artist + " – " + change.track.title).foregroundStyle(.secondary)
                             HStack(alignment: .firstTextBaseline, spacing: 6) {
                                 Image(systemName: "arrow.turn.down.right").foregroundStyle(Color.accentColor)
                                 Text(albumOnly ? tr("Исполнитель альбома – \(album.artist)", "Album artist – \(album.artist)")
-                                               : album.artist + " · " + change.title).fontWeight(.medium)
+                                               : album.artist + " – " + change.title).fontWeight(.medium)
                             }
                         }.fixedSize(horizontal: false, vertical: true).padding(.vertical, 10)
                         Divider()
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            Text(tr("Изменится только база iPod. Файлы на Mac останутся прежними.", "Changes apply only to your iPod library. Files on your Mac stay the same."))
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 10)
         }.padding(17).frame(maxWidth: .infinity, alignment: .leading)
             .background(Color(nsColor: .textBackgroundColor))
     }

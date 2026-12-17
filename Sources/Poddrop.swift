@@ -19,23 +19,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct Poddrop: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var model = PodModel.shared
+    @StateObject private var updates = PoddropUpdates()
+    #if PODDROP_SPARKLE
+    @ObservedObject private var installer = PoddropInstaller.shared
+    #else
+    @AppStorage(PodSettings.autoCheckKey) private var checkAtLaunch = true
+    #endif
     var body: some Scene {
         Window("Poddrop", id: "main") {
-            ContentView(model: model)
-                .id(model.language)
-                .environment(\.locale, model.language.locale)
-                .onAppear { model.start() }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    model.checkUSB()
-                    if model.library != nil && !model.browsingTouch && model.busy == nil && !model.demo,
-                       let path = model.library?.device.iTunesDBURL.path, !FileManager.default.fileExists(atPath: path) {
-                        model.disconnect()
-                    }
+            VStack(spacing: 0) {
+                ContentView(model: model)
+                if let notice = updates.notice {
+                    UpdateBanner(notice: notice, installed: updates.installed?.text ?? "", dismiss: updates.dismiss)
                 }
+            }
+            .id(model.language)
+            .environment(\.locale, model.language.locale)
+            .onAppear {
+                model.start()
+                #if PODDROP_SPARKLE
+                updates.start(automatic: false)
+                installer.start()
+                #else
+                updates.start(automatic: checkAtLaunch)
+                #endif
+            }
+            #if !PODDROP_SPARKLE
+            .onChange(of: checkAtLaunch) { if !checkAtLaunch { updates.stopAutomaticCheck() } }
+            #endif
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                model.checkUSB()
+                if model.library != nil && !model.browsingTouch && model.busy == nil && !model.demo,
+                   let device = model.library?.device, !PodStore(device).hasMusicIndex {
+                    model.disconnect()
+                }
+            }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 960, height: 620)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Last.fm") { model.section = .lastFM }
+                    .disabled(model.busy != nil || model.showSettings || model.confirmation != nil)
+                #if PODDROP_SPARKLE
+                Button(tr("Проверить обновления…", "Check for Updates…")) { installer.check() }
+                    .disabled(!installer.canCheck || model.hasActiveWork)
+                #else
+                Button(tr("Проверить обновления…", "Check for Updates…")) { updates.check() }
+                    .disabled(updates.notice == .checking)
+                #endif
+            }
             CommandGroup(replacing: .appSettings) {
                 Button(tr("Настройки…", "Settings…")) { model.showSettings = true }.keyboardShortcut(",")
                     .disabled(model.busy != nil || model.confirmation != nil)

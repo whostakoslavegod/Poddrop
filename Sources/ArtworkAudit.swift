@@ -1,7 +1,6 @@
 import Foundation
 import CoreGraphics
 import ImageIO
-import UniformTypeIdentifiers
 import MinpodKit
 
 enum ArtworkProblem: String, Hashable, Sendable {
@@ -16,9 +15,9 @@ struct ArtworkIssue: Identifiable, Sendable {
     let affected: [Track]
     fileprivate let reasons: [ArtworkReason]
     var reason: String {
-        let detail = reasons.map { tr($0.ru, $0.en) }.joined(separator: " · ")
+        let detail = reasons.map { tr($0.ru, $0.en) }.joined(separator: ". ")
         guard kind == .partial else { return detail }
-        return tr("\(affected.count) из \(songs.count) · \(detail)", "\(affected.count) of \(songs.count) · \(detail)")
+        return tr("\(detail) (\(affected.count) из \(songs.count))", "\(detail) (\(affected.count) of \(songs.count))")
     }
     let kind: ArtworkProblem
     let reusable: ClassicImage?
@@ -123,7 +122,7 @@ extension PodStore {
 
         // Read each physical file in ascending order to avoid random seeks on a hard-drive Classic.
         for filename in files.keys.sorted() {
-            try Task.checkCancellation()
+            try checkPodCancellation()
             guard let entries = files[filename] else { continue }
             let url = scanDirectory.appendingPathComponent(filename)
             guard fm.fileExists(atPath: url.path) else {
@@ -132,19 +131,19 @@ extension PodStore {
             }
             let length = try size(url)
             let handle = try FileHandle(forReadingFrom: url)
-            defer { try? handle.close() }
+            defer { try? handle.pdClose() }
             for (i, slot) in entries.sorted(by: { $0.thumb.offset < $1.thumb.offset }).enumerated() {
                 if i.isMultiple(of: 32) {
-                    try Task.checkCancellation()
-                    progress(tr("Проверяю \(filename) · \(i+1) из \(entries.count)", "Checking \(filename) · \(i+1) of \(entries.count)"))
+                    try checkPodCancellation()
+                    progress(tr("Проверяю \(filename) (\(i+1) из \(entries.count))", "Checking \(filename) (\(i+1) of \(entries.count))"))
                 }
                 let thumb = slot.thumb
                 guard thumb.offset <= length - Int64(thumb.size) else {
                     status[slot.imageID]?.failure = ArtworkReason("Файл \(filename) обрезан", "File \(filename) is truncated")
                     continue
                 }
-                try handle.seek(toOffset: UInt64(thumb.offset))
-                guard let bytes = try handle.read(upToCount: thumb.size), bytes.count == thumb.size else {
+                try handle.pdSeek(toOffset: UInt64(thumb.offset))
+                guard let bytes = try handle.pdRead(upToCount: thumb.size), bytes.count == thumb.size else {
                     status[slot.imageID]?.failure = ArtworkReason("Не удалось прочитать миниатюру \(thumb.formatID)", "Couldn’t read thumbnail \(thumb.formatID)")
                     continue
                 }
@@ -169,7 +168,7 @@ extension PodStore {
     }
 
     func auditArtwork(_ library: Library, progress: ProgressText) throws -> [ArtworkIssue] {
-        progress(tr("Сверяю базу обложек с медиатекой…", "Checking the artwork database against the music library…"))
+        progress(tr("Сверяю обложки с медиатекой…", "Matching artwork to songs…"))
         let bytes = try currentBytes()
         guard library.device == device, Self.digest(bytes) == library.fingerprint else { throw PodError.changed }
         let db = try parse(bytes)
@@ -186,7 +185,7 @@ extension PodStore {
         }
         var issues = [ArtworkIssue]()
         for (album, songs) in albums {
-            try Task.checkCancellation()
+            try checkPodCancellation()
             var affected = [Track]()
             var reasons = [ArtworkReason: Int]()
             var candidates = [String: CoverSource]()
@@ -252,12 +251,12 @@ extension PodStore {
         let url = scanDirectory.appendingPathComponent(source.file)
         guard try size(url) - Int64(source.length) >= source.offset else { throw PodError.changed }
         let file = try FileHandle(forReadingFrom: url)
-        defer { try? file.close() }
-        try file.seek(toOffset: UInt64(source.offset))
-        guard let bytes = try file.read(upToCount: source.length), Self.digest(bytes) == source.digest else { throw PodError.changed }
+        defer { try? file.pdClose() }
+        try file.pdSeek(toOffset: UInt64(source.offset))
+        guard let bytes = try file.pdRead(upToCount: source.length), Self.digest(bytes) == source.digest else { throw PodError.changed }
         let png = NSMutableData()
         guard let image = Self.decodeThumbnail(bytes, side: source.side),
-              let output = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil)
+              let output = CGImageDestinationCreateWithData(png, "public.png" as CFString, 1, nil)
         else { return nil }
         CGImageDestinationAddImage(output, image, nil)
         guard CGImageDestinationFinalize(output) else { return nil }
@@ -267,7 +266,7 @@ extension PodStore {
     /// The small Classic format stores a spare 16-bit pixel after each 55-pixel row.
     /// Both recovery and the album list use the original little-endian RGB565 samples.
     static func decodeThumbnail(_ bytes: Data, side: Int) -> CGImage? {
-        guard side == 55 || side == 128 || side == 320 else { return nil }
+        guard deviceCoverFormats.contains(where:{ $0.side == side }) else { return nil }
         let row = (side == 55 ? 56 : side) * 2
         guard bytes.count == row * side else { return nil }
         var rgb = Data(count: side * side * 3)

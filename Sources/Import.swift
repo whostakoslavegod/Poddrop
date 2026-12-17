@@ -34,11 +34,11 @@ extension PodStore {
                 throw PodError(tr("Для переноса выберите файлы на Mac или другом диске.", "Select files from your Mac or another drive."))
             }
             let values = try item.resourceValues(forKeys: Set(keys))
-            if values.isSymbolicLink == true { issues.append(tr("\(item.lastPathComponent) · ссылка пропущена", "\(item.lastPathComponent) · skipped symbolic link")); continue }
+            if values.isSymbolicLink == true { issues.append(tr("Пропущена ссылка «\(item.lastPathComponent)»", "Skipped symbolic link “\(item.lastPathComponent)”")); continue }
             func add(_ file: URL, folder: [String]) {
                 let ext = file.pathExtension.lowercased()
                 guard playable.contains(ext) else {
-                    if folder.isEmpty || audio.contains(ext) { issues.append(tr("\(file.lastPathComponent) · формат не поддерживается", "\(file.lastPathComponent) · unsupported format")) }
+                    if folder.isEmpty || audio.contains(ext) { issues.append(tr("Формат файла «\(file.lastPathComponent)» не поддерживается", "Unsupported file format for “\(file.lastPathComponent)”")) }
                     return
                 }
                 if visited.insert(file.path).inserted { files.append(Candidate(source: file, folders: folder)) }
@@ -62,20 +62,34 @@ extension PodStore {
         return files.sorted { $0.source.path.localizedStandardCompare($1.source.path) == .orderedAscending }
     }
 
-    private func prepare(_ item: Candidate, converted: URL, options: FLACOptions) async throws -> (URL, AudioMetadata, Bool) {
+    private func prepare(_ item: Candidate, converted: URL, options: FLACOptions,
+                         supportsALAC: Bool) async throws -> (URL, AudioMetadata, Bool) {
         let src = item.source
         let length = try size(src)
         guard (1...Int64(UInt32.max)).contains(length) else { throw PodError(tr("файл пуст или больше 4 ГБ", "file is empty or larger than 4 GB")) }
         let asset = AVURLAsset(url: src)
-        guard (try? await asset.load(.hasProtectedContent)) != true else { throw PodError(tr("защищённый файл", "protected file")) }
+        #if PODDROP_LEGACY
+        let protected = asset.hasProtectedContent
+        #else
+        let protected = (try? await asset.load(.hasProtectedContent)) == true
+        #endif
+        guard !protected else { throw PodError(tr("защищённый файл", "protected file")) }
         let original = await AudioMetadata.read(url: src)
         var meta = original
         var send = src
         let ext = original.fileExtension
+        if !supportsALAC {
+            if ext == "flac" && options.format == .alac {
+                throw PodError(tr("Этот iPod shuffle не поддерживает ALAC. Выберите MP3 или AAC для FLAC в настройках.",
+                                  "This iPod shuffle can’t play ALAC. Choose MP3 or AAC for FLAC in Preferences."))
+            }
+            if ext == "alac" || original.isAppleLossless {
+                throw PodError(tr("Этот iPod shuffle не поддерживает ALAC. Используйте MP3 или AAC.",
+                                  "This iPod shuffle can’t play ALAC. Use MP3 or AAC."))
+            }
+        }
         var needsConversion = ["aac","flac","alac"].contains(ext) || meta.sampleRate > 48_000
-        if let track = try? await asset.loadTracks(withMediaType: .audio).first,
-           let format = try? await track.load(.formatDescriptions).first,
-           let config = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee {
+        if let config = try? await FLACOptions.stream(in: asset) {
             if config.mChannelsPerFrame > 2 || config.mBitsPerChannel > 16 { needsConversion = true }
             if ext == "m4a" && ![kAudioFormatMPEG4AAC, kAudioFormatAppleLossless].contains(config.mFormatID) { needsConversion = true }
         } else if !needsConversion { throw PodError(tr("не удалось прочитать аудиодорожку", "couldn’t read the audio track")) }
@@ -130,6 +144,8 @@ extension PodStore {
         var roots = Set(library.songs.compactMap { library.path($0).first?.lowercased() })
         var aliases = [String: String]()
         var art = PendingCovers()
+        let collectArtwork = deviceArtworkProfile != nil
+        let supportsALAC = ![PlayerLook.Body.shuffle1, .shuffle2].contains(deviceBody)
         var last = original.map(\.id).max() ?? 51
         var files = [FileRecord]()
         var mapping = library.folders
@@ -145,7 +161,7 @@ extension PodStore {
         do {
             for (i, candidate) in candidates.enumerated() {
                 try Task.checkCancellation()
-                progress(tr("Переношу \(i+1) из \(candidates.count) · \(candidate.source.lastPathComponent)", "Transferring \(i+1) of \(candidates.count) · \(candidate.source.lastPathComponent)"))
+                progress(tr("Переношу \(candidate.source.lastPathComponent) (\(i+1) из \(candidates.count))", "Transferring \(candidate.source.lastPathComponent) (\(i+1) of \(candidates.count))"))
                 let isFLAC = candidate.source.pathExtension.lowercased() == "flac"
                 let options = isFLAC ? flac : FLACOptions()
                 let sourceHash = isFLAC && !imported.isEmpty ? try? fileDigest(candidate.source) : nil
@@ -153,9 +169,12 @@ extension PodStore {
                 let temp = scratch.appendingPathComponent("\(i).\(options.format.ext)")
                 defer { if fm.fileExists(atPath: temp.path) { try? fm.removeItem(at: temp) } }
                 let source: URL, meta: AudioMetadata, converted: Bool
-                do { (source, meta, converted) = try await prepare(candidate, converted: temp, options: options) }
+                do {
+                    (source, meta, converted) = try await prepare(candidate, converted: temp, options: options,
+                                                                 supportsALAC: supportsALAC)
+                }
                 catch is CancellationError { throw CancellationError() }
-                catch { issues.append("\(candidate.source.lastPathComponent) · \(error.localizedDescription)"); continue }
+                catch { issues.append("\(candidate.source.lastPathComponent) – \(error.localizedDescription)"); continue }
                 let key = Identity(meta.title, meta.artist, meta.album, meta.durationMS)
                 try Task.checkCancellation()
                 // Identical tags can belong to different mixes. Confirm matching content.
@@ -223,7 +242,7 @@ extension PodStore {
                     roots.insert(alias.lowercased())
                     mapping[trackKey] = [alias] + candidate.folders.dropFirst()
                 }
-                art.collect(meta, at: candidate.source, for: dbid)
+                if collectArtwork { art.collect(meta, at: candidate.source, for: dbid) }
                 if converted {
                     imported.insert(srcHash)
                     conversions[options.format, default: 0] += 1
@@ -235,17 +254,34 @@ extension PodStore {
                 let found = try await art.resolve(online: online, progress: progress)
                 warnings += found.missing
                 covered = art.albums.count - found.missing.count
+                let covers = try compatibleCovers(found.covers, tracks: db)
+                if covers.count != found.covers.count {
+                    covered = 0
+                    warnings.append(tr("Формат обложек на iPod не поддерживается. Музыка добавлена без новых обложек.",
+                                       "The iPod’s artwork format is unsupported. Imported music without new artwork."))
+                }
                 try Task.checkCancellation()
                 progress(tr("Обновляю медиатеку iPod…", "Updating the iPod library…"))
                 try JSONEncoder().encode(mapping).write(to: folderMap, options: .atomic)
-                warnings += try commit(db, to: folder, added: files, covers: found.covers)
+                warnings += try commit(db, to: folder, added: files, covers: covers)
             }
-            var message = files.isEmpty ? tr("Ничего не добавлено", "Nothing added") : tr("Добавлено · \(songCount(files.count))", "Added \(songCount(files.count))")
-            if covered > 0 { message += tr(" · обложек \(covered)", " · artwork for \(covered)") }
+            let added = russianForm(files.count, "Добавлен", "Добавлено")
+            let count = songCount(files.count)
+            var message = files.isEmpty ? tr("Ничего не добавлено", "Nothing added") : tr("\(added) \(count)", "Added \(count)")
+            var notes = [String]()
+            if covered > 0 {
+                let noun = tr(russianForm(covered, "обложка", "обложки", "обложек"), covered == 1 ? "cover" : "covers")
+                notes.append("\(covered) \(noun)")
+            }
             for format in FLACOptions.Format.allCases {
-                if let count = conversions[format] { message += " · \(format.rawValue) × \(count)" }
+                if let count = conversions[format] { notes.append("\(count) \(format.rawValue)") }
             }
-            if duplicates > 0 { message += tr(" · повторов \(duplicates)", " · duplicates skipped \(duplicates)") }
+            if !notes.isEmpty { message += " (" + notes.joined(separator: ", ") + ")" }
+            if duplicates > 0 {
+                let skipped = russianForm(duplicates, "Пропущен", "Пропущено")
+                let noun = tr(russianForm(duplicates, "дубль", "дубля", "дублей"), duplicates == 1 ? "duplicate" : "duplicates")
+                message += tr(". \(skipped) \(duplicates) \(noun)", ". Skipped \(duplicates) \(noun)")
+            }
             return Report(text: message, details: warnings)
         } catch {
             // If replacement may already have succeeded, leave all files alone.

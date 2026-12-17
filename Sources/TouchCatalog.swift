@@ -12,13 +12,14 @@ enum TouchCatalog {
         case invalid, tooLarge
         var errorDescription: String? {
             switch self {
-            case .invalid: return tr("Не удалось прочитать медиатеку iPod touch. Проверьте, завершена ли синхронизация.", "Couldn’t read the iPod touch library. Make sure syncing has finished.")
-            case .tooLarge: return tr("Медиатека iPod touch слишком велика для просмотра.", "The iPod touch library is too large to display.")
+            case .invalid: return tr("Не удалось прочитать медиатеку iPod. Проверьте, завершена ли синхронизация.", "Couldn’t read the iPod library. Make sure syncing has finished.")
+            case .tooLarge: return tr("Медиатека iPod слишком велика для просмотра.", "The iPod library is too large to display.")
             }
         }
     }
 
-    static func songs(from data: Data) throws -> [Track] {
+    // Both touch and disk-based nano models can use compressed catalogs.
+    static func catalogData(_ data: Data) throws -> Data {
         guard data.count <= maxExpanded else { throw Failure.tooLarge }
         guard data.count >= 24, data.starts(with: "mhbd".utf8) else { throw Failure.invalid }
         func word(_ offset: Int) -> Int {
@@ -29,15 +30,16 @@ enum TouchCatalog {
         let header = word(4)
         guard header >= 24, header <= data.count - 12, word(8) == data.count else { throw Failure.invalid }
         let payload = data.dropFirst(header)
-        let bytes: Data
         if payload.starts(with: "mhsd".utf8) {
-            bytes = data
-        } else {
-            guard header > 0xa8 else { throw Failure.invalid }
-            guard data.count <= maxCompressed else { throw Failure.tooLarge }
-            bytes = try expanded(data, header: header)
+            return data
         }
+        guard header > 0xa8 else { throw Failure.invalid }
+        guard data.count <= maxCompressed else { throw Failure.tooLarge }
+        return try expanded(data, header: header)
+    }
 
+    static func songs(from data: Data) throws -> [Track] {
+        let bytes = try catalogData(data)
         guard let db = try? ITunesDB.parse(bytes), db.root.byteLength == bytes.count,
               let list = db.trackListHeader, list.u32(at: 8) == list.children.count,
               list.children.allSatisfy({ $0.magic == "mhit" && $0.header.count >= 0x78 })

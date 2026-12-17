@@ -208,7 +208,7 @@ struct PlayerLook: Equatable, Sendable {
 
     // Product IDs for Apple USB mass storage, https://theapplewiki.com/wiki/USB_and_Bluetooth_PIDs
     private static let products: [UInt16: Body] = [
-        0x1201: .original3, 0x1203: .original4, 0x1204: .photo, 0x1205: .mini, 0x1209: .video,
+        0x1201: .original3, 0x1202: .original, 0x1203: .original4, 0x1204: .photo, 0x1205: .mini, 0x1209: .video,
         0x120A: .nano1, 0x1260: .nano2, 0x1261: .classic, 0x1262: .nano3, 0x1263: .nano4,
         0x1265: .nano5, 0x1266: .nano6, 0x1267: .nano7,
         0x1300: .shuffle1, 0x1301: .shuffle2, 0x1302: .shuffle3, 0x1303: .shuffle4

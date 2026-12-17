@@ -147,14 +147,3 @@ struct PodSidebarStyle: ButtonStyle {
         }
     }
 }
-
-struct SidebarUtilityStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(.primary.opacity(configuration.isPressed ? 1 : 0.72))
-            .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-            .padding(.horizontal, 10)
-            .contentShape(Capsule())
-            .background(configuration.isPressed ? Color.primary.opacity(0.10) : .clear, in: Capsule())
-    }
-}

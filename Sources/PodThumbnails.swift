@@ -17,6 +17,15 @@ actor PodThumbnails {
         }
         return result
     }()
+    // Build the history lookup only for a library whose Last.fm page is opened.
+    private lazy var songIndices = Dictionary(librarySongs.indices.map { (librarySongs[$0].dbid, $0) },
+                                              uniquingKeysWith: { first, _ in first })
+
+    func image(forDBID id: UInt64) async -> CGImage? {
+        guard id != 0, let index = songIndices[id] else { return nil }
+        return await image(for: librarySongs[index])
+    }
+
     private var loaded = false
     private var records = [UInt32: ClassicImage]()
     private var owners = [UInt64: UInt32]()
@@ -96,7 +105,9 @@ actor PodThumbnails {
         let key = NSNumber(value: id)
         if let hit = cache.object(forKey: key) { return hit }
         var black: CGImage?
-        for (format, side) in [(UInt32(1055), 128), (1061, 55), (1060, 320)] {
+        // The shared list tries the Classic's 128px slot first. A copied
+        // library may have a valid ArtworkDB but no model information.
+        for (format, side) in PodStore.deviceCoverFormats {
             guard !Task.isCancelled else { return nil }
             let candidates = record.thumbnails.filter { $0.formatID == format }
             guard candidates.count == 1, let slot = candidates.first,
@@ -122,7 +133,8 @@ actor PodThumbnails {
         guard slot.size == length, slot.offset >= 0, slot.offset % Int64(length) == 0,
               (1...side).contains(slot.width), (1...side).contains(slot.height),
               (0...side-slot.width).contains(slot.hpad), (0...side-slot.height).contains(slot.vpad),
-              store.validThumbnailName(slot.file) else { return nil }
+              slot.file.hasPrefix("F\(slot.formatID)_"),
+              PodStore.deviceThumbnailName(slot.file) else { return nil }
 
         // Open relative to the selected volume. Reject symlinks in every component
         // beneath it, and close both descriptors before decoding or caching anything.

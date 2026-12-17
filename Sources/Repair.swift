@@ -5,6 +5,7 @@ extension PodStore {
     /// Resolve each album once, then publish all changes in one undoable operation.
     func repair(_ issues: [ArtworkIssue], in library: Library, online: Bool, image: URL? = nil,
                 progress: ProgressText) async throws -> Report {
+        guard deviceBody.supportsArtworkRepair else { throw PodError.invalid }
         guard !issues.isEmpty else { throw PodError.changed }
         let db = try editable(library)
         let tracks = Dictionary(uniqueKeysWithValues: db.trackChunks.map { ($0.u32(at: 16), $0) })
@@ -24,7 +25,7 @@ extension PodStore {
         let fresh = Set(library.songs)
         for (i, issue) in issues.enumerated() {
             try Task.checkCancellation()
-            progress(tr("Обложка \(i+1) из \(issues.count) · \(issue.title)", "Artwork \(i+1) of \(issues.count) · \(issue.title)"))
+            progress(tr("Ищу обложку «\(issue.title)» (\(i+1) из \(issues.count))", "Finding artwork for “\(issue.title)” (\(i+1) of \(issues.count))"))
             guard issue.songs.allSatisfy(fresh.contains), issue.affected.allSatisfy(fresh.contains) else { throw PodError.changed }
             // Reuse a known good reference including its working miniatures.
             if manual == nil, let good = issue.reusable, records.contains(good),
@@ -43,7 +44,7 @@ extension PodStore {
                 guard let url = try? songURL(song.ipodPath), fm.fileExists(atPath: url.path) else { continue }
                 if let raw = await AudioMetadata.read(url: url).artworkData, ClassicArtwork.canDecode(raw) { found = raw }
             }
-            var reason = tr("нет локальной картинки", "no local image")
+            var reason = tr("нет локальной обложки", "no local artwork")
             let key = ReleaseKey(issue.artist, issue.title)
             if found == nil && !issue.recoverable && online && key.searchable {
                 let songs = issue.songs.map { CoverSong($0.title, $0.lengthMS) }
@@ -56,7 +57,7 @@ extension PodStore {
                 }
             }
             guard let found else {
-                details.append("\(issue.artist) · \(issue.title) · \(reason)")
+                details.append("\(issue.artist) – \(issue.title) (\(reason))")
                 continue
             }
             for song in issue.affected { covers[song.dbid] = found }
@@ -67,6 +68,9 @@ extension PodStore {
         progress(tr("Записываю обложки…", "Saving artwork…"))
         let folder = try saveOriginal(db)
         details += try commit(db, to: folder, covers: covers)
-        return Report(text: tr("Обложки исправлены · \(fixed) из \(issues.count)", "Artwork repaired · \(fixed) of \(issues.count)"), details: details)
+        let summary = issues.count == 1
+            ? tr("Обложка обновлена", "Artwork updated")
+            : tr("Обложки обновлены (\(fixed) из \(issues.count))", "Artwork updated (\(fixed) of \(issues.count))")
+        return Report(text: summary, details: details)
     }
 }

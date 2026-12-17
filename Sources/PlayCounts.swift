@@ -53,8 +53,6 @@ extension PodStore {
     func checkSidecars(_ db: ITunesDB) throws {
         if let counts = try readCounts() { _ = try PlayCounts(counts, tracks: db.trackChunks.count) }
         let files = try fm.contentsOfDirectory(atPath: device.iTunesDir.path)
-        if files.contains(where: { $0.hasPrefix("OTGPlaylistInfo") || ["iTunesStats","PlayCounts.plist","iTunesCDB"].contains($0) }) {
-            throw PodError(tr("На плеере есть дополнительные данные синхронизации, которые Poddrop пока не умеет обновлять. Доступен просмотр.", "This iPod contains additional sync data that Poddrop can’t update yet. The library is read-only."))
-        }
+        try checkRelated(files:files,db:db)
     }
 }

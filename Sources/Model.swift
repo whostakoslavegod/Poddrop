@@ -19,7 +19,8 @@ final class PodModel: ObservableObject {
     private let touchObserver = TouchObserver()
     private let touchCovers: (TouchUSB.Connection) -> TouchCovers
 
-    init(touchCovers: @escaping (TouchUSB.Connection) -> TouchCovers = TouchCovers.usb) {
+    init(lastFM: LastFM? = nil, touchCovers: @escaping (TouchUSB.Connection) -> TouchCovers = TouchCovers.usb) {
+        self.lastFM = lastFM ?? LastFM()
         self.touchCovers = touchCovers
     }
 
@@ -35,19 +36,21 @@ final class PodModel: ObservableObject {
 
     @Published var navigation = FolderNavigation()
     @Published var showSettings = false
+    enum Section { case music, artwork, lastFM }
+    @Published var section = Section.music
+    let lastFM: LastFM
     @Published var language = AppLanguage.current {
         didSet {
             AppLanguage.current = language
             report = nil
             issues = nil
-            navigate(mode)
+            if section != .lastFM { navigate(mode) }
         }
     }
     @Published var flac = FLACOptions.saved() {
         didSet { flac.save() }
     }
-    var hasActiveWork: Bool { busy != nil }
-    @Published var showArtwork = false
+    var hasActiveWork: Bool { busy != nil || lastFM.working }
     @Published var issues: [ArtworkIssue]?
     @Published var layoutProposal: CoverLayout?
     @Published var grouping: AlbumReview?
@@ -67,6 +70,7 @@ final class PodModel: ObservableObject {
     private(set) var thumbnails: PodThumbnails?
     @Published var library: Library? {
         didSet {
+            lastFM.clearDevice()
             thumbnails = library.map {
                 let covers = $0.isTouch ? touches.first.map(touchCovers) : nil
                 return PodThumbnails(device: $0.device, songs: $0.songs, touch: covers)
@@ -75,7 +79,15 @@ final class PodModel: ObservableObject {
     }
     @Published private(set) var welcomeLook: PlayerLook?
     @Published var player = PlayerAppearance(.unknown, volumeID: nil)
-    @Published var busy: String?
+    private var pendingVolumeChange = false
+    @Published var busy: String? {
+        didSet {
+            if busy == nil && pendingVolumeChange {
+                pendingVolumeChange = false
+                Task { @MainActor in self.disks(self.detector.currentDevices()) }
+            }
+        }
+    }
     @Published var report: Report?
     @Published var warning: String?
     @Published var mode = Mode.folders
@@ -86,11 +98,12 @@ final class PodModel: ObservableObject {
     var demo: Bool { demoRoot != nil }
     var canEdit: Bool { library != nil && !browsingTouch && busy == nil && library?.readOnly == nil }
     var canUndo: Bool { canEdit && library?.undo != nil }
+    var deviceBody: PlayerLook.Body { store?.deviceBody ?? player.look.body }
+    var canRepair: Bool { canEdit && deviceBody.supportsArtworkRepair }
+    var canGroup: Bool { canEdit && deviceBody.supportsGrouping }
+    var canOptimize: Bool { canEdit && deviceBody.supportsLayout }
     var mounted: Bool {
-        guard let device = library?.device, !browsingTouch, !demo else { return false }
-        let url = device.mountPoint.standardizedFileURL
-        return url.deletingLastPathComponent().path == "/Volumes" && url.path != "/Volumes/Macintosh HD" &&
-               (try? url.resourceValues(forKeys: [.isVolumeKey]).isVolume) == true
+        !demo && !browsingTouch && library != nil && store?.isMountedPlayer == true
     }
 
     func start() {
@@ -105,9 +118,11 @@ final class PodModel: ObservableObject {
     }
 
     func disks(_ devices: [IPodDevice]) {
-        guard !demo, busy == nil, !browsingTouch else { return }
+        guard !demo, !browsingTouch else { return }
+        guard busy == nil else { pendingVolumeChange = true; return }
         if let device = library?.device {
-            if !FileManager.default.fileExists(atPath: device.iTunesDBURL.path) { disconnect() }
+            let replaced = devices.contains { $0.mountPoint.standardizedFileURL == device.mountPoint.standardizedFileURL && $0 != device }
+            if replaced || !PodStore(device).hasMusicIndex { disconnect() }
         }
         if library == nil {
             if devices.count == 1, let device = devices.first { open(device.mountPoint) }
@@ -195,8 +210,8 @@ final class PodModel: ObservableObject {
 
     func open(_ input: URL) {
         guard busy == nil, input.isFileURL else { return }
-        var root = input.standardizedFileURL
-        if root.lastPathComponent.lowercased() == "itunesdb" { root.deleteLastPathComponent() }
+        var root = input.standardizedFileURL.resolvingSymlinksInPath()
+        if ["itunesdb","itunescdb","itunessd"].contains(root.lastPathComponent.lowercased()) { root.deleteLastPathComponent() }
         if root.lastPathComponent.lowercased() == "itunes" && root.deletingLastPathComponent().lastPathComponent.lowercased() == "ipod_control" { root.deleteLastPathComponent() }
         if root.lastPathComponent.lowercased() == "ipod_control" { root.deleteLastPathComponent() }
         guard FileManager.default.fileExists(atPath: root.appendingPathComponent("iPod_Control").path) else {
@@ -227,13 +242,16 @@ final class PodModel: ObservableObject {
 
     private func load(_ next: PodStore, reload: Bool = false) {
         guard busy == nil else { return }
+        let isDemo = next.device.mountPoint.standardizedFileURL.path == demoRoot?.appendingPathComponent("Demo").standardizedFileURL.path
         busy = tr("Открываю медиатеку…", "Opening library…")
         Task {
             defer { busy = nil }
             let player = await Task.detached(priority: .userInitiated) { PlayerAppearance.detect(next.device) }.value
             if library == nil { welcomeLook = player.look }
             do {
-                let snapshot = try await Task.detached(priority: .userInitiated) { try next.load() }.value
+                let snapshot = try await Task.detached(priority: .userInitiated) {
+                    try next.openLibrary(appearance:player.look, demo:isDemo)
+                }.value
                 if !reload {
                     if demo, store != nil { clearDemo() }
                     navigate(.folders)
@@ -243,7 +261,12 @@ final class PodModel: ObservableObject {
                 welcomeLook = nil
                 issues = nil
                 store = next
+                if section == .artwork && !next.deviceBody.supportsArtworkRepair { navigate(.folders) }
                 report = nil
+                if !reload, mounted, lastFM.hasAutoDevice {
+                    busy = nil
+                    await readListeningHistory(automatic: true)
+                }
             } catch {
                 if reload || library == nil {
                     disconnect()
@@ -277,6 +300,10 @@ final class PodModel: ObservableObject {
     func eject() {
         guard busy == nil, let library else { return }
         if mounted {
+            guard detector.makeDevice(at:library.device.mountPoint) == library.device else {
+                warning = PodError.changed.localizedDescription
+                return
+            }
             do { try NSWorkspace.shared.unmountAndEjectDevice(at: library.device.mountPoint) }
             catch { warning = tr("Не удалось извлечь iPod. Закройте программы, использующие плеер, и попробуйте ещё раз.", "Couldn’t eject the iPod. Close other apps using it and try again."); return }
         }
@@ -285,7 +312,7 @@ final class PodModel: ObservableObject {
 
     func navigate(_ next: Mode) {
         navigation.reset()
-        showArtwork = false
+        section = .music
         mode = next
         trail = []
         query = ""
@@ -333,7 +360,7 @@ final class PodModel: ObservableObject {
     }
 
     func chooseCover(_ issue: ArtworkIssue) {
-        guard canEdit else { return }
+        guard canRepair else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]
         panel.prompt = tr("Установить", "Use Artwork")
@@ -342,8 +369,8 @@ final class PodModel: ObservableObject {
     }
 
     func checkArtwork() {
-        guard busy == nil, let store, let snapshot = library else { return }
-        showArtwork = true
+        guard busy == nil, deviceBody.supportsArtworkRepair, let store, let snapshot = library else { return }
+        section = .artwork
         let token = UUID()
         job = token
         busy = tr("Проверяю обложки…", "Checking artwork…")
@@ -365,7 +392,7 @@ final class PodModel: ObservableObject {
     }
 
     func inspectLayout() {
-        guard canEdit, let store, let snapshot = library else { return }
+        guard canOptimize, let store, let snapshot = library else { return }
         let token = UUID()
         job = token
         busy = tr("Анализирую порядок обложек…", "Checking the artwork order…")
@@ -389,7 +416,7 @@ final class PodModel: ObservableObject {
     }
 
     func findSplitAlbums() {
-        guard canEdit, let store, let snapshot = library else { return }
+        guard canGroup, let store, let snapshot = library else { return }
         busy = tr("Ищу дубли альбомов в Cover Flow…", "Looking for duplicate albums in Cover Flow…")
         canCancel = true
         let task = Task.detached(priority: .userInitiated) {
@@ -416,6 +443,12 @@ final class PodModel: ObservableObject {
 
     func perform(_ operation: Operation) {
         guard canEdit, let store, let snapshot = library else { return }
+        let isDemo = demo
+        let appearance = player.look
+        switch operation {
+        case .repair where !canRepair, .optimize where !canOptimize, .group where !canGroup: return
+        default: break
+        }
         let token = UUID()
         let keepAudio = saveAudio
         let conversion = flac
@@ -432,6 +465,7 @@ final class PodModel: ObservableObject {
             } }
         }
         let task = Task.detached(priority: .userInitiated) { () throws -> (Report,Library) in
+            if !isDemo { try store.checkConnectedPlayer(snapshot) }
             let result: Report
             switch operation {
             case .add(let urls): result = try await store.add(urls, to: snapshot, online: online, flac: conversion, progress: update)
@@ -442,7 +476,7 @@ final class PodModel: ObservableObject {
             case .repair(let issues, let image):
                 result = try await store.repair(issues, in: snapshot, online: online, image: image, progress: update)
             }
-            return (result, try store.load())
+            return (result, try store.openLibrary(appearance:appearance, demo:isDemo))
         }
         switch operation {
         case .repair, .add, .optimize: pendingWrite = task; canCancel = true
@@ -464,7 +498,7 @@ final class PodModel: ObservableObject {
                 if case .add = operation { navigate(.folders) }
                 if snapshot.fingerprint != updated.fingerprint || snapshot.undo != updated.undo {
                     issues = nil
-                    rescan = showArtwork
+                    rescan = section == .artwork
                 }
                 while !trail.isEmpty && updated.rows(mode: mode, trail: trail, search: "").isEmpty { goBack() }
             } catch is CancellationError { report = Report(text: tr("Операция отменена", "Operation canceled")) }

@@ -48,7 +48,13 @@ struct FLACOptions: Equatable, Sendable {
         job.standardError = FileHandle.nullDevice
         try job.run()
         do {
-            while job.isRunning { try await Task.sleep(for: .milliseconds(50)) }
+            while job.isRunning {
+                #if PODDROP_LEGACY
+                try legacyPause(0.05)
+                #else
+                try await Task.sleep(for: .milliseconds(50))
+                #endif
+            }
             try Task.checkCancellation()
         } catch {
             if job.isRunning { job.terminate() }
@@ -84,12 +90,21 @@ struct FLACOptions: Equatable, Sendable {
         // Verify the actual stream rather than assuming a successful exit means
         // the intended codec is present in the M4A or MP3 container.
         let asset = AVURLAsset(url: output)
-        guard let track = try await asset.loadTracks(withMediaType: .audio).first,
-              let desc = try await track.load(.formatDescriptions).first,
-              let audio = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee,
+        guard let audio = try await Self.stream(in: asset),
               audio.mFormatID == format.codec, audio.mChannelsPerFrame == 2,
               audio.mSampleRate == 44100 || audio.mSampleRate == 48000 else {
             throw PodError(tr("не удалось проверить формат \(format.rawValue)", "could not verify the \(format.rawValue) stream"))
         }
+    }
+
+    static func stream(in asset: AVAsset) async throws -> AudioStreamBasicDescription? {
+        #if PODDROP_LEGACY
+        guard let track = asset.tracks(withMediaType: .audio).first,
+              let description = (track.formatDescriptions as? [CMAudioFormatDescription])?.first else { return nil }
+        #else
+        guard let track = try await asset.loadTracks(withMediaType: .audio).first,
+              let description = try await track.load(.formatDescriptions).first else { return nil }
+        #endif
+        return CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee
     }
 }

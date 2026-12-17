@@ -1,5 +1,7 @@
 import Foundation
+#if !PODDROP_LEGACY
 import CryptoKit
+#endif
 import MinpodKit
 
 /// No image decoding. The plan holds locations and hashes, never the whole set of rasters.
@@ -52,16 +54,17 @@ extension PodStore {
                                   $0.size == stride && $0.offset % Int64(stride) == 0 })
         else { throw CoverLayout.damaged }
         let file = try FileHandle(forReadingFrom: url)
-        defer { try? file.close() }
+        defer { try? file.pdClose() }
         var whole = SHA256()
         var offset: Int64 = 0
         let occupied = Dictionary(grouping: slots, by: \.offset)
         let batch = (4_194_304 / stride) * stride
         while offset < bytes {
-            try Task.checkCancellation()
-            progress(tr("Проверяю \(name) · \(Int(Double(offset) / Double(bytes) * 100)) %", "Checking \(name) · \(Int(Double(offset) / Double(bytes) * 100))%"))
+            try checkPodCancellation()
+            let percent = Int(Double(offset) / Double(bytes) * 100)
+            progress(tr("Проверяю \(name) (\(percent) %)", "Checking \(name) (\(percent)%)"))
             let length = min(batch, Int(bytes - offset))
-            guard let block = try file.read(upToCount: length), block.count == length else { throw artChanged }
+            guard let block = try file.pdRead(upToCount: length), block.count == length else { throw artChanged }
             whole.update(data: block)
             for i in Swift.stride(from: 0, to: length, by: stride) {
                 if let entry = occupied[offset + Int64(i)]?.first {
@@ -75,6 +78,7 @@ extension PodStore {
     }
 
     func previewLayout(_ library: Library, progress: ProgressText) throws -> CoverLayout {
+        guard deviceBody.supportsLayout else { throw PodError.invalid }
         progress(tr("Сверяю порядок исполнителей на iPod…", "Checking the artist order on the iPod…"))
         let db = try editable(library)
         let order = try CoverOrder.images(in: db)
@@ -107,7 +111,7 @@ extension PodStore {
             var suffix = 0
             var previous: ClassicThumbnail?
             for slot in slots {
-                try Task.checkCancellation()
+                try checkPodCancellation()
                 guard let hash = hashes[Location(slot)] else { throw CoverLayout.damaged }
                 if let match = packed[hash] {
                     moves[slot] = slot.moved(to: match.file, offset: match.offset)

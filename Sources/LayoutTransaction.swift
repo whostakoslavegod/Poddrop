@@ -1,5 +1,7 @@
 import Foundation
+#if !PODDROP_LEGACY
 import CryptoKit
+#endif
 import MinpodKit
 
 /// An artwork-only change must not rewrite iTunesDB or consume the previous music undo.
@@ -15,6 +17,7 @@ extension PodStore {
     }
 
     func layoutUndo(_ fingerprint: String) -> URL? {
+        guard deviceBody.supportsLayout else { return nil }
         let pointers = layoutPointers(fingerprint)
         guard fm.fileExists(atPath: pointers.path), let index = try? readArtworkIndex(),
               let name = try? String(contentsOf: pointers.appendingPathComponent(Self.digest(index)), encoding: .utf8),
@@ -41,27 +44,27 @@ extension PodStore {
         defer { try? fm.removeItem(at: temp) }
         let dest = try FileHandle(forWritingTo: temp)
         var inputs = [String:FileHandle]()
-        defer { try? dest.close(); for f in inputs.values { try? f.close() } }
+        defer { try? dest.pdClose(); for f in inputs.values { try? f.pdClose() } }
         var hash = SHA256()
         var buffer = Data()
         for (t, expected) in output.slots {
-            try Task.checkCancellation()
+            try checkPodCancellation()
             if inputs[t.file] == nil {
                 inputs[t.file] = try FileHandle(forReadingFrom: folder.appendingPathComponent(t.file))
             }
             guard let input = inputs[t.file] else { throw PodError.file }
-            try input.seek(toOffset: UInt64(t.offset))
-            guard let raw = try input.read(upToCount: t.size), raw.count == t.size,
+            try input.pdSeek(toOffset: UInt64(t.offset))
+            guard let raw = try input.pdRead(upToCount: t.size), raw.count == t.size,
                   Data(SHA256.hash(data: raw)) == expected else { throw artChanged }
             hash.update(data: raw)
             buffer.append(raw)
             if buffer.count >= 4_194_304 {
-                try dest.write(contentsOf: buffer)
+                try dest.pdWrite(contentsOf: buffer)
                 buffer.removeAll(keepingCapacity: true)
             }
         }
-        try dest.write(contentsOf: buffer)
-        try dest.synchronize()
+        try dest.pdWrite(contentsOf: buffer)
+        try dest.pdSynchronize()
         let entry = LayoutFile(name: output.name, size: output.size,
                                hash: hash.finalize().map { String(format: "%02x", $0) }.joined())
         try verifyLayoutFile(entry, at: temp)
@@ -76,12 +79,12 @@ extension PodStore {
         let inUse = Set(try ClassicArtwork.records(in: new).flatMap { $0.thumbnails.map(\.file) })
         guard retiring.allSatisfy({ !inUse.contains($0.name) }) else { throw artChanged }
         try checkLayout(music, old)
-        try Task.checkCancellation()
+        try checkPodCancellation()
         progress(CoverLayout.writing)
         try new.write(to: artIndex, options: .atomic)
         let file = try FileHandle(forWritingTo: artIndex)
-        defer { try? file.close() }
-        try file.synchronize()
+        defer { try? file.pdClose() }
+        try file.pdSynchronize()
         try checkLayout(music, new)
         return discardLayout(retiring, with: new)
     }
@@ -103,7 +106,7 @@ extension PodStore {
 
     private func withLayoutLock(_ work: () throws -> Report) throws -> Report {
         let lock = try FileHandle(forReadingFrom: dbFile)
-        defer { try? lock.close() }
+        defer { try? lock.pdClose() }
         guard flock(lock.fileDescriptor, LOCK_EX | LOCK_NB) == 0 else {
             throw PodError(tr("Медиатека занята. Завершите синхронизацию и повторите попытку.", "The library is busy. Wait for syncing to finish and try again."))
         }
@@ -111,8 +114,9 @@ extension PodStore {
     }
 
     func optimizeLayout(_ plan: CoverLayout, in library: Library, progress: ProgressText) throws -> Report {
+        guard deviceBody.supportsLayout else { throw PodError.invalid }
         guard plan.fingerprint == library.fingerprint, device == library.device else { throw PodError.changed }
-        guard plan.canOptimize else { return Report(text: tr("Перестановка обложек не требуется", "The artwork is already in order")) }
+        guard plan.canOptimize else { return Report(text: tr("Обложки уже по порядку", "The artwork is already in order")) }
         _ = try editable(library)
         return try withLayoutLock {
             try checkLayout(plan.fingerprint, plan.original)
@@ -126,15 +130,15 @@ extension PodStore {
                 try plan.original.write(to: indexBackup, options: .withoutOverwriting)
                 guard try Data(contentsOf: indexBackup) == plan.original else { throw PodError.file }
                 for file in plan.sources {
-                    try Task.checkCancellation()
-                    progress(tr("Сохраняю обложки на Mac · \(file.name)", "Backing up artwork to this Mac · \(file.name)"))
+                    try checkPodCancellation()
+                    progress(tr("Копирую \(file.name) на Mac", "Backing up \(file.name) to this Mac"))
                     let copy = folder.appendingPathComponent(file.name)
                     try fm.copyItem(at: thumbnailFile(file.name), to: copy)
                     try verifyLayoutFile(file, at: copy)
                 }
                 for output in plan.outputs {
-                    try Task.checkCancellation()
-                    progress(tr("Собираю миниатюры · \(output.name)", "Organizing thumbnails · \(output.name)"))
+                    try checkPodCancellation()
+                    progress(tr("Сортирую обложки в \(output.name)", "Ordering thumbnails in \(output.name)"))
                     staged.append(try writePacked(output, from: folder))
                 }
                 let receipt = LayoutReceipt(music: plan.fingerprint, before: Self.digest(plan.original),
@@ -149,13 +153,13 @@ extension PodStore {
                 try Data(folder.lastPathComponent.utf8).write(to: pointer, options: .atomic)
                 guard try String(contentsOf: pointer, encoding: .utf8) == folder.lastPathComponent else { throw PodError.file }
                 for file in plan.sources + staged {
-                    try Task.checkCancellation()
-                    progress(tr("Сверяю файлы · \(file.name)", "Verifying files · \(file.name)"))
+                    try checkPodCancellation()
+                    progress(tr("Сверяю файлы (\(file.name))", "Verifying \(file.name)"))
                     try verifyLayoutFile(file, at: thumbnailFile(file.name))
                 }
                 let notes = try publishLayout(plan.updated, replacing: plan.original, music: plan.fingerprint,
                                               retiring: plan.sources, progress: progress)
-                return Report(text: tr("Cover Flow · рядом \(plan.after) из \(plan.pairs) пар", "Cover Flow · adjacent pairs · \(plan.after) of \(plan.pairs)"), details: notes)
+                return Report(text: tr("Для Cover Flow записано подряд \(plan.after) из \(plan.pairs) пар обложек", "Cover Flow now stores \(plan.after) of \(plan.pairs) pairs together"), details: notes)
             } catch {
                 // In an uncertain state (e.g. USB disconnected), keep both generations and backup.
                 if (try? readArtworkIndex()) == plan.original {
@@ -191,14 +195,14 @@ extension PodStore {
                 else { missing.append(file) }
             }
             for file in receipt.packed {
-                progress(tr("Проверяю обложки · \(file.name)", "Checking artwork · \(file.name)"))
+                progress(tr("Проверяю \(file.name)", "Checking \(file.name)"))
                 try verifyLayoutFile(file, at: thumbnailFile(file.name))
             }
             try reserve(missing.reduce(Int64(prior.count)) { $0 + $1.size }, on: device.mountPoint)
             var restored = [LayoutFile]()
             do {
                 for file in missing {
-                    progress(tr("Возвращаю обложки · \(file.name)", "Restoring artwork · \(file.name)"))
+                    progress(tr("Восстанавливаю \(file.name)", "Restoring \(file.name)"))
                     let target = try thumbnailFile(file.name)
                     // A short write during undo must not block the next retry with a
                     // partially restored file in the original slot.
@@ -206,8 +210,8 @@ extension PodStore {
                     defer { try? fm.removeItem(at: temp) }
                     try fm.copyItem(at: folder.appendingPathComponent(file.name), to: temp)
                     let handle = try FileHandle(forWritingTo: temp)
-                    defer { try? handle.close() }
-                    try handle.synchronize()
+                    defer { try? handle.pdClose() }
+                    try handle.pdSynchronize()
                     try verifyLayoutFile(file, at: temp)
                     try fm.moveItem(at: temp, to: target)
                     restored.append(file)

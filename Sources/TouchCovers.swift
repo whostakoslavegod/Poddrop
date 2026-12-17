@@ -1,5 +1,8 @@
 import Foundation
 import ImageIO
+#if PODDROP_LEGACY
+enum TouchCovers {}
+#else
 import UniformTypeIdentifiers
 
 /// Collect the visible rows into a single read-only session. Each instance lives
@@ -76,6 +79,10 @@ actor TouchCovers {
         }
     }
 
+}
+#endif
+
+extension TouchCovers {
     /// The helper emits only complete records: a little-endian ID, byte count and JPEG.
     static func decode(_ data: Data, requested: Set<UInt32>) -> [UInt32: CGImage] {
         var images = [UInt32: CGImage]()
@@ -97,7 +104,7 @@ actor TouchCovers {
             offset += size
             guard bytes.starts(with: [0xff, 0xd8, 0xff]),
                   let source = CGImageSourceCreateWithData(bytes as CFData, nil),
-                  CGImageSourceGetType(source) as String? == UTType.jpeg.identifier,
+                  CGImageSourceGetType(source) as String? == "public.jpeg",
                   let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
                   let width = info[kCGImagePropertyPixelWidth] as? Int, (1...320).contains(width),
                   let height = info[kCGImagePropertyPixelHeight] as? Int, (1...320).contains(height),

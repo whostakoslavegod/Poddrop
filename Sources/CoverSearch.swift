@@ -1,5 +1,7 @@
 import Foundation
+#if !PODDROP_LEGACY
 import CryptoKit
+#endif
 import MinpodKit
 
 /// Preserve album identity for grouping and displaying the original tags.
@@ -65,6 +67,10 @@ struct CoverCache {
 
 actor CoverSearch {
     static let shared = CoverSearch()
+    #if PODDROP_LEGACY
+    // The Legacy build uses a class and waits only on the import worker.
+    private let gate = NSLock()
+    #endif
     private let cache = CoverCache()
     private var nextRequest = [String: Date]()
     private let session: URLSession
@@ -129,37 +135,58 @@ actor CoverSearch {
         while let date = nextRequest[host], date > Date() {
             let delay = date.timeIntervalSinceNow
             guard delay <= 12 else { throw URLError(.resourceUnavailable) }
+            #if PODDROP_LEGACY
+            try legacyPause(delay)
+            #else
             try await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1e9))
+            #endif
         }
         try Task.checkCancellation()
         if host == "musicbrainz.org" { nextRequest[host] = Date().addingTimeInterval(1.25) }
+    }
+
+    // URLSession deletes a download at the end of its completion handler.
+    // Check the response and file size before retaining a successful body.
+    static func payload(file: URL?, response: URLResponse?, maxBytes: Int) throws -> (HTTPURLResponse, Data?) {
+        guard let http = response as? HTTPURLResponse, http.url?.scheme == "https" else {
+            throw URLError(.badServerResponse)
+        }
+        guard http.statusCode == 200 else { return (http, nil) }
+        guard let file, let count = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              count <= maxBytes else { throw URLError(.badServerResponse) }
+        return (http, try Data(contentsOf: file))
     }
 
     private func fetch(_ url: URL, maxBytes: Int) async throws -> Data? {
         let host = url.host ?? ""
         for attempt in 0..<3 {
             try await waitForSlot(host)
-            let file: URL, response: URLResponse
+            let http: HTTPURLResponse, data: Data?
             do {
-                (file, response) = try await session.download(from: url)
+                #if PODDROP_LEGACY
+                (http, data) = try LegacyDownload.run(session: session, url: url, maxBytes: maxBytes)
+                #else
+                let (file, response) = try await session.download(from: url)
+                defer { try? FileManager.default.removeItem(at: file) }
+                try Task.checkCancellation()
+                (http, data) = try Self.payload(file: file, response: response, maxBytes: maxBytes)
+                #endif
             } catch let error as URLError where attempt == 0 && [.timedOut, .networkConnectionLost].contains(error.code) {
                 try Task.checkCancellation()
                 continue
             }
-            defer { try? FileManager.default.removeItem(at: file) }
             try Task.checkCancellation()
-            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             if http.statusCode == 404 { return nil }
             if [429, 502, 503, 504].contains(http.statusCode) {
-                let delay = Self.retryDelay(http.value(forHTTPHeaderField: "Retry-After"), attempt: attempt)
+                let header = http.allHeaderFields.first {
+                    ($0.key as? String)?.caseInsensitiveCompare("Retry-After") == .orderedSame
+                }?.value as? String
+                let delay = Self.retryDelay(header, attempt: attempt)
                 nextRequest[host] = Date().addingTimeInterval(delay)
                 continue
             }
-            guard http.statusCode == 200, http.url?.scheme == "https",
-                  let count = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize, count <= maxBytes else {
-                throw URLError(.badServerResponse)
-            }
-            return try Data(contentsOf: file)
+            guard let data else { throw URLError(.badServerResponse) }
+            return data
         }
         throw URLError(.resourceUnavailable)
     }
@@ -217,6 +244,10 @@ actor CoverSearch {
     func lookup(_ key: ReleaseKey, songs: [CoverSong] = []) async throws -> Data? {
         let query = CoverQuery(key, songs: songs)
         guard key.searchable, query.searchable else { return nil }
+        #if PODDROP_LEGACY
+        while !gate.try() { try legacyPause(0.05) }
+        defer { gate.unlock() }
+        #endif
         try Task.checkCancellation()
         let location = cache.location(key, songs: songs)
         if let hit = cache.read(location) { return hit }
@@ -287,13 +318,13 @@ enum LocalCovers {
     // Some releases store FLAC METADATA_BLOCK_PICTURE outside AVFoundation's common tags.
     static func flacPicture(_ url: URL) -> Data? {
         guard url.pathExtension.lowercased() == "flac", let f = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? f.close() }
-        guard (try? f.read(upToCount: 4)) == Data("fLaC".utf8) else { return nil }
+        defer { try? f.pdClose() }
+        guard (try? f.pdRead(upToCount: 4)) == Data("fLaC".utf8) else { return nil }
         for _ in 0..<256 {
-            guard let header = try? f.read(upToCount: 4), header.count == 4 else { break }
+            guard let header = try? f.pdRead(upToCount: 4), header.count == 4 else { break }
             let n = header.dropFirst().reduce(0) { ($0 << 8) | Int($1) }
             if header[0] & 127 == 6 {
-                guard let block = try? f.read(upToCount: n), block.count == n else { break }
+                guard let block = try? f.pdRead(upToCount: n), block.count == n else { break }
                 func integer(_ offset: Int) -> Int {
                     guard offset + 4 <= n else { return 0 }
                     return block[offset..<(offset+4)].reduce(0) { ($0 << 8) | Int($1) }
@@ -308,7 +339,7 @@ enum LocalCovers {
                     }
                 }
             } else {
-                guard let pos = try? f.offset(), (try? f.seek(toOffset: pos + UInt64(n))) != nil else { break }
+                guard let pos = try? f.pdOffset(), (try? f.pdSeek(toOffset: pos + UInt64(n))) != nil else { break }
             }
             if header[0] & 128 != 0 { break }
         }
@@ -347,7 +378,7 @@ struct PendingCovers {
         for (index, pair) in albums.enumerated() {
             try Task.checkCancellation()
             let key = pair.key.release, album = pair.value
-            progress(tr("Подбираю обложки · \(index+1) из \(albums.count)", "Finding artwork · \(index+1) of \(albums.count)"))
+            progress(tr("Подбираю обложки (\(index+1) из \(albums.count))", "Finding artwork (\(index+1) of \(albums.count))"))
             var cover = album.embedded
             for dir in album.directories where cover == nil { cover = LocalCovers.inFolder(dir, album: key.album) }
             for dir in album.directories where cover == nil {
@@ -367,7 +398,7 @@ struct PendingCovers {
                 }
             }
             if let cover { for dbid in album.ids { covers[dbid] = cover } }
-            else { missing.append("\(key.artist) · \(key.album) · \(reason)") }
+            else { missing.append("\(key.artist) – \(key.album) (\(reason))") }
         }
         return (covers, missing)
     }

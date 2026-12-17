@@ -161,14 +161,14 @@ struct DeviceBadge: View {
 
     var body: some View {
         let look = player.look
-        let label = [look.title, look.detail, look.finish?.name].compactMap { $0 }.joined(separator: " · ")
+        let label = [look.title, look.detail, look.finish?.name].compactMap { $0 }.joined(separator: ", ")
         Button { expanded.toggle() } label: {
             DeviceArt(look: look).frame(width: 39, height: 52)
                 .shadow(color: .black.opacity(0.14), radius: 2, y: 2)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(tr("\(label) · Показать крупнее", "\(label) · Show Larger Image"))
+        .help(tr("\(label)\nПоказать крупнее", "\(label)\nShow Larger Image"))
         .accessibilityLabel(label)
         .accessibilityHint(tr("Показать плеер крупнее", "Show a larger image of this iPod"))
         .popover(isPresented: $expanded, arrowEdge: .trailing) {
@@ -180,7 +180,7 @@ struct DeviceBadge: View {
                 if let colors = PlayerLook.finishes[look.body], colors.count > 1 {
                     Text(tr("Цвет корпуса", "Case Color")).font(.callout).foregroundStyle(.secondary).padding(.top, 4)
                     Picker(tr("Цвет корпуса", "Case Color"), selection: Binding(get: { player.override }, set: { player.setColor($0) })) {
-                        Text(player.automatic.finish.map { tr("Авто · \($0.name)", "Automatic · \($0.name)") } ?? tr("Авто", "Automatic"))
+                        Text(player.automatic.finish.map { tr("Авто (\($0.name))", "Automatic (\($0.name))") } ?? tr("Авто", "Automatic"))
                             .tag(PlayerLook.Finish?.none)
                         Divider()
                         ForEach(colors, id: \.self) { color in

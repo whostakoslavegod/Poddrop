@@ -28,16 +28,16 @@ extension Track {
 
 enum RowOrder: String, CaseIterable {
     case library = "Как в медиатеке"
-    case name = "По имени · А–Я"
-    case nameReverse = "По имени · Я–А"
+    case name = "По имени (А–Я)"
+    case nameReverse = "По имени (Я–А)"
     case largest = "Сначала большие"
     case smallest = "Сначала маленькие"
 
     var title: String {
         switch self {
         case .library: tr(rawValue, "Library order")
-        case .name: tr(rawValue, "Name · A–Z")
-        case .nameReverse: tr(rawValue, "Name · Z–A")
+        case .name: tr(rawValue, "Name (A–Z)")
+        case .nameReverse: tr(rawValue, "Name (Z–A)")
         case .largest: tr(rawValue, "Largest first")
         case .smallest: tr(rawValue, "Smallest first")
         }
@@ -83,8 +83,17 @@ struct SizeRange: Hashable {
 
     func display(_ bytes: Int64?) -> String {
         guard let bytes else { return "" }
+        #if PODDROP_LEGACY
+        let formatter = NumberFormatter()
+        formatter.locale = AppLanguage.current.locale
+        formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator = false
+        formatter.maximumFractionDigits = 6
+        return formatter.string(from: NSNumber(value: Double(bytes) / 1e6)) ?? ""
+        #else
         return (Double(bytes) / 1e6).formatted(.number.locale(AppLanguage.current.locale)
             .grouping(.never).precision(.fractionLength(0...6)))
+        #endif
     }
 
     var label: String {
@@ -97,12 +106,6 @@ struct SizeRange: Hashable {
 struct ListOptions: Hashable {
     var order: RowOrder = .library
     var size = SizeRange()
-}
-
-private func albumCount(_ count: Int) -> String {
-    if !AppLanguage.current.russian { return count == 1 ? "1 album" : "\(count) albums" }
-    let ending = (11...14).contains(count % 100) ? "альбомов" : [1:"альбом",2:"альбома",3:"альбома",4:"альбома"][count % 10] ?? "альбомов"
-    return "\(count) \(ending)"
 }
 
 struct BrowserRow: Identifiable {
@@ -127,10 +130,10 @@ struct BrowserRow: Identifiable {
             let tracks = songCount(songs.count)
             if folder.artist.isEmpty {
                 let albums = Set(songs.lazy.map(\.groupAlbum)).count
-                artistDetail = "\(albumCount(albums)) · \(tracks)"
+                artistDetail = "\(albumCount(albums)), \(tracks)"
             } else {
                 let years = Set(songs.lazy.map(\.year).filter { $0 != 0 })
-                if years.count == 1, let year = years.first { artistDetail = "\(tracks) · \(year)" }
+                if years.count == 1, let year = years.first { artistDetail = "\(tracks) (\(year))" }
                 else { artistDetail = tracks }
             }
         } else { artistDetail = nil }
@@ -140,10 +143,11 @@ struct BrowserRow: Identifiable {
     var subtitle: String {
         if let artistDetail { return artistDetail }
         if let folder {
-            return [folder.artist, songCount(songs.count)].filter { !$0.isEmpty }.joined(separator: " · ")
+            let count = songCount(songs.count)
+            return folder.artist.isEmpty ? count : "\(folder.artist) (\(count))"
         }
         let song = songs[0]
-        return [song.artist, song.album].filter { !$0.isEmpty }.joined(separator: " · ")
+        return [song.artist, song.album].filter { !$0.isEmpty }.joined(separator: " – ")
     }
     func before(_ other: BrowserRow, by order: RowOrder, mode: Mode) -> Bool {
         switch order {

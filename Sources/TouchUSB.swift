@@ -20,7 +20,12 @@ enum TouchUSB {
 
     static func connected() -> [Connection] {
         var iterator: io_iterator_t = 0
-        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS else { return [] }
+        #if PODDROP_LEGACY
+        let port = kIOMasterPortDefault
+        #else
+        let port = kIOMainPortDefault
+        #endif
+        guard IOServiceGetMatchingServices(port, matching, &iterator) == KERN_SUCCESS else { return [] }
         defer { IOObjectRelease(iterator) }
         var result = [Connection]()
         drain(iterator) { device in
@@ -45,6 +50,7 @@ enum TouchUSB {
     }
 }
 
+#if !PODDROP_LEGACY
 private let touchUSBChanged = Notification.Name("Poddrop.TouchUSBChanged")
 
 /// The port delivers callbacks on the main queue. A selector avoids retaining
@@ -90,3 +96,4 @@ final class TouchObserver: NSObject {
         if let port { IONotificationPortDestroy(port) }
     }
 }
+#endif

@@ -15,6 +15,7 @@ struct LibraryIcon: View {
         case music = "music.note"
         case photo = "photo"
         case copies = "square.on.square"
+        case lastFM = "waveform"
 
         init(_ mode: Mode) {
             switch mode {
@@ -47,7 +48,8 @@ struct LibraryIcon: View {
 
 struct MusicThumbnail: View {
     let source: PodThumbnails
-    let row: BrowserRow
+    enum Item { case row(BrowserRow), play(UInt64) }
+    let item: Item
     let enabled: Bool
     @State private var bitmap: CGImage?
 
@@ -69,10 +71,10 @@ struct MusicThumbnail: View {
         .task(id: enabled) {
             guard enabled, bitmap == nil else { return }
             let image: CGImage?
-            if row.kind == .track {
-                image = await source.image(for: row.songs[0])
-            } else {
-                image = await source.image(for: row.songs)
+            switch item {
+            case .play(let id): image = await source.image(forDBID: id)
+            case .row(let row) where row.kind == .track: image = await source.image(for: row.songs[0])
+            case .row(let row): image = await source.image(for: row.songs)
             }
             guard !Task.isCancelled else { return }
             bitmap = image
