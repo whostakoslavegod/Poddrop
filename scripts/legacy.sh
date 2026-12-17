@@ -80,23 +80,23 @@ if [[ ! -s "$out/AppIcon.icns" || scripts/Icon.swift -nt "$out/AppIcon.icns" || 
 fi
 cp "$out/AppIcon.icns" "$resources/"
 plutil -lint "$app/Contents/Info.plist"
-# Opt in explicitly. Never copy a developer's runtime environment or a user
-# session into the distributable app. Bundled app credentials are extractable.
+# Only the service address belongs in a distribution. A normal source build
+# uses the developer's own Last.fm application, configured in the app.
 if [[ -n ${PODDROP_LASTFM_CONFIGURATION:-} ]]; then
-    python3 -B - "$PODDROP_LASTFM_CONFIGURATION" "$resources/LastFM.plist" <<'PY'
+    print -u2 "Bundling Last.fm credentials is disabled. Use PODDROP_SCROBBLING_ENDPOINT or configure your own credentials in Poddrop."
+    exit 1
+fi
+if [[ -n ${PODDROP_SCROBBLING_ENDPOINT:-} ]]; then
+    python3 -B - "$resources/PoddropScrobbling.plist" <<'PYCONFIG'
 from pathlib import Path
-import plistlib, re, sys
-
-try:
-    config = plistlib.loads(Path(sys.argv[1]).read_bytes())
-    if (not isinstance(config, dict) or set(config) != {"key", "secret"}
-            or not all(isinstance(value, str) and re.fullmatch(r"[a-fA-F0-9]{32}", value)
-                       for value in config.values())):
-        raise ValueError
-    Path(sys.argv[2]).write_bytes(plistlib.dumps(config, fmt=plistlib.FMT_BINARY))
-except Exception:
-    sys.exit("Invalid Last.fm application configuration or missing file")
-PY
+import os, plistlib, re, sys
+endpoint = os.environ["PODDROP_SCROBBLING_ENDPOINT"]
+label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+match = re.fullmatch(r"https://(" + label + r"(?:\." + label + r")+)/v1/lastfm", endpoint)
+if not match or len(match[1]) > 253:
+    sys.exit("Expected https://your-service.example/v1/lastfm")
+Path(sys.argv[1]).write_bytes(plistlib.dumps({"endpoint": endpoint}))
+PYCONFIG
 fi
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
