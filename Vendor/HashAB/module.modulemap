@@ -1,0 +1,4 @@
+module PodHashAB {
+  header "calcHashAB.h"
+  export *
+}
