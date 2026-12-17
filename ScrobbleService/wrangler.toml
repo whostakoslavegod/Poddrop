@@ -1,0 +1,13 @@
+name = "poddrop-scrobbles"
+main = "worker.mjs"
+compatibility_date = "2025-11-01"
+workers_dev = true
+preview_urls = false
+
+[observability]
+enabled = false
+
+[[ratelimits]]
+name = "LASTFM_LIMIT"
+namespace_id = "22034"
+simple = { limit = 60, period = 60 }
