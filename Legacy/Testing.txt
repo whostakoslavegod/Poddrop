@@ -71,10 +71,14 @@ Play a song on your iPod, connect it and open Last.fm in the sidebar
 before syncing with iTunes. Check the titles and times. You can export
 selected plays to a .scrobbler.log file without signing in.
 
-To scrobble, enter your own Last.fm API key and shared secret in the
-Last.fm panel, click Connect and approve access on Last.fm. Return to
-Poddrop. Requests go directly to Last.fm. Remember on
-this Mac saves the session in Keychain without your username or password.
+In the official downloads, click Connect and approve access in your
+browser on Last.fm. Come back to Poddrop to finish. The Poddrop service
+signs the request and forwards the selected plays to Last.fm. It processes
+the authorization token and the session key without storing them.
+If you compiled the app yourself, provide your own Last.fm API key and
+shared secret in the Last.fm panel for a direct connection.
+Remember on this Mac saves the session in Keychain without your
+username or password.
 Disconnect removes the saved session for Poddrop Legacy.
 
 Choose the plays you want and click Scrobble. Only the last 14 days

@@ -4,6 +4,7 @@ import Foundation
 /// between jobs. No Last.fm username or password enters the app.
 final class LegacyScrobbler {
     private let store: any LastFMCredentialStore
+    let relay: LastFMRelay?
     private let journal: ScrobbleJournal
     private let clock: @Sendable () -> Int
     private var pending: (api: LastFMAPI, token: String, remember: Bool)?
@@ -23,9 +24,11 @@ final class LegacyScrobbler {
 
     init(directory: URL = PodStore.appHome.appendingPathComponent("Listening"),
          store: any LastFMCredentialStore = LastFMKeychain(),
+         relay: LastFMRelay? = .configured(),
          clock: @escaping @Sendable () -> Int = { Int(Date().timeIntervalSince1970) }) {
         journal = ScrobbleJournal(directory: directory)
         self.store = store
+        self.relay = relay
         self.clock = clock
     }
 
@@ -39,9 +42,8 @@ final class LegacyScrobbler {
             throw PodError(tr("Не удалось прочитать сеанс Last.fm из Связки ключей.",
                               "Couldn’t read the Last.fm session from Keychain."))
         }
-        let api = LastFMAPI(key: stored.appKeys.key, secret: stored.appKeys.secret)
         remembered = true
-        guard api.isValidSessionKey(stored.session) else {
+        guard let api = stored.restoredAPI(relay: relay) else {
             try disconnect()
             throw LastFMError.invalidSession
         }
@@ -51,10 +53,9 @@ final class LegacyScrobbler {
     func begin(_ api: LastFMAPI, remember: Bool) throws -> URL {
         guard !connected, !needsRemoval else { throw LastFMError.invalidSession }
         pending = nil
-        let token = try api.token()
-        let url = try api.authorizationURL(token: token)
-        pending = (api,token,remember)
-        return url
+        let authorization = try api.authorization()
+        pending = (api,authorization.token,remember)
+        return authorization.url
     }
 
     func cancelAuthorization() { pending = nil }
@@ -73,7 +74,7 @@ final class LegacyScrobbler {
         cancelAuthorization()
         if pending.remember {
             do {
-                try store.save(LastFMCredentials(appKeys: pending.api.appKeys, session: session))
+                try store.save(LastFMCredentials(api: pending.api, session: session))
                 remembered = true
             } catch {
                 throw PodError(tr("Last.fm подключён до выхода. Сохранить сеанс в Связке ключей не удалось.",
