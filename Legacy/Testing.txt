@@ -1,0 +1,90 @@
+Poddrop Legacy 2.2 preview 3 (Intel)
+
+This is a test build for Intel Macs running macOS Mojave 10.14 or later.
+It uses a separate app and backup folder from the Sonoma release.
+
+First launch
+
+1. Unzip the download. Move Poddrop Legacy.app to Applications.
+2. Open it with your iPod disconnected. The preview is locally signed and
+   has not been notarized by Apple. On Mojave, if you trust the source,
+   Control-click the app, choose Open and confirm.
+3. Click Run Self-Check. It uses a temporary library and a short test tone.
+   It checks artwork, importing FLAC as AAC, MP3 and ALAC, removing a
+   song, undoing changes and preventing duplicate scrobbles. It also
+   tries adding and removing a song on a simulated iPod video. It runs
+   offline without an iPod or a Last.fm account.
+4. Send back the report with your Mac model and exact macOS version.
+   If the app won't launch, a screenshot of the error is helpful.
+
+Try Demo
+
+Open Albums, look for two covers and double-click an album. Go back,
+search and try selecting several songs. Drop a small folder of music
+into the window. Try removing a song and undoing the removal with ⌘Z.
+The demo and its backups are discarded when you close it.
+
+Testing a real iPod
+
+This preview has been tested with simulated libraries. Keep a separate
+backup of the entire player, including the hidden iPod_Control folder.
+Let iTunes finish any current sync, turn off automatic syncing and quit
+iTunes. Connect one player at a time.
+
+1. Check that the model, song count and albums look right. Stop if the
+   library is incomplete or the model is wrong.
+2. Drop one disposable MP3 with a unique title into the window. Keep
+   the original on your Mac. Wait for the import to finish.
+3. Eject the iPod in Poddrop. Play the song on the iPod. Check that
+   your existing music, artwork and playlists still work.
+4. Reconnect and delete only that test song in Poddrop. Eject it again
+   and check that the song is gone. If you want to test Undo, press
+   Command-Z right after deleting the song, before ejecting.
+5. Please report your Mac model, macOS version, iPod generation and
+   capacity, what worked and the exact text of any error. Leave out
+   serial numbers, account details and keys.
+
+Which players can I try?
+
+Poddrop picks a format from the device and its existing library. It
+doesn't initialize an empty player. The following disk models have
+experimental support for adding and removing music.
+
+* iPod video 5G and 5.5G, classic, iPod 1G through 4G, photo, mini and
+  nano 1G through 4G need a mounted volume with a valid iTunesDB.
+* nano 5G through 7G need a matching iTunesCDB and complete SQLite
+  library with its checksum file.
+* shuffle 1G through 4G need both iTunesDB and iTunesSD. This preview
+  doesn't generate VoiceOver announcements.
+
+A copied library, conflicting model information or an unsupported
+format may open read-only. Damaged libraries may fail to open. Don't
+delete any database files to get around a warning.
+
+For iPod touch, unlock the player and trust the Mac. You can try
+browsing music and artwork. Adding and removing songs in the built-in
+Music app and Last.fm scrobbling are unavailable for touch.
+
+Last.fm
+
+Play a song on your iPod, connect it and open Last.fm in the sidebar
+before syncing with iTunes. Check the titles and times. You can export
+selected plays to a .scrobbler.log file without signing in.
+
+To scrobble, enter your own Last.fm API key and shared secret in the
+Last.fm panel, click Connect and approve access on Last.fm. Return to
+Poddrop. Requests go directly to Last.fm. Remember on
+this Mac saves the session in Keychain without your username or password.
+Disconnect removes the saved session for Poddrop Legacy.
+
+Choose the plays you want and click Scrobble. Only the last 14 days
+are eligible. The iPod may have just one timestamp for several plays
+of a song. Check your profile before retrying an unconfirmed play.
+
+Auto-scrobble is optional. When available, it sends new plays from the
+same iPod when you reconnect it. It turns off when you quit Poddrop.
+If the history may contain plays from your Mac, select tracks manually.
+
+Optional command-line check
+
+"/Applications/Poddrop Legacy.app/Contents/MacOS/PoddropLegacy" --self-test
